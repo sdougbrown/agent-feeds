@@ -7,9 +7,10 @@
  * remain available through the feeds_check tool for on-demand polling.
  *
  * Verified against the extension surface Avenor's pi package uses
- * (@earendil-works/pi-coding-agent ≥1.4.0): `pi.registerTool` via TypeBox
- * schemas, `pi.sendUserMessage` for injected prompts, `pi.notify` for UI
- * toasts, and the `session_start` event.
+ * (@earendil-works/pi-coding-agent ≥1.4.0): `pi.registerTool` with the
+ * five-argument `execute(toolCallId, params, signal, onUpdate, ctx)` returning
+ * `{ content: [{ type: 'text', text }], details }`, `pi.sendUserMessage` for
+ * injected prompts, `pi.notify` for UI toasts, and the `session_start` event.
  */
 import { Type } from 'typebox'
 
@@ -18,20 +19,34 @@ import {
   loadManifests,
   FeedRunner,
   renderFeedElement,
-  renderStatus,
-  type FeedEvent,
 } from '@dougbots/agent-feeds-core'
 
 interface FeedsState {
   runner: FeedRunner | null
   warnedEmpty: boolean
-}export default function agentFeedsExtension(pi: any) {
+}
+
+/** Pi's tool-result shape: text content plus opaque details. */
+function textResult(text: string) {
+  return { content: [{ type: 'text' as const, text }], details: {} }
+}
+
+export default function agentFeedsExtension(pi: any) {
   const state: FeedsState = { runner: null, warnedEmpty: false }
 
-  const formatEvents = (events: FeedEvent[]): string =>
-    events.map((event) => renderFeedElement(event)).join('\n')
-
-  const statusText = (): string => renderStatus(state.runner?.status() ?? [])
+  const statusText = (): string => {
+    const rows = state.runner?.status() ?? []
+    if (rows.length === 0) return 'No feeds are configured.'
+    return rows
+      .map((row) => {
+        const bits = [`${row.id}: ${row.state}`]
+        if (row.description) bits.push(`— ${row.description}`)
+        bits.push(`(queued: ${row.queued})`)
+        if (row.lastError) bits.push(`last error: ${row.lastError}`)
+        return bits.join(' ')
+      })
+      .join('\n')
+  }
 
   pi.registerTool({
     name: 'feeds_check',
@@ -39,21 +54,21 @@ interface FeedsState {
       'Drain queued events from agent-feeds external event sources. Each event arrives as a <feed> element. Use after being told a feed has something, or periodically when watching for external events.',
     parameters: Type.Object({
       feed: Type.Optional(
-        Type.String({ description: 'Drain only this feed; default drains all feeds' }),
+        Type.String({ description: 'Drain only this feed or instance ID; default drains all feeds' }),
       ),
     }),
-    execute: async (_id: unknown, params: { feed?: string }) => {
-      if (!state.runner) return 'agent-feeds is not running.'
+    execute: async (_toolCallId: unknown, params: { feed?: string }) => {
+      if (!state.runner) return textResult('agent-feeds is not running.')
       const events = params.feed ? state.runner.drainFeed(params.feed) : state.runner.drain()
-      if (events.length === 0) return 'No queued feed events.'
-      return formatEvents(events)
+      if (events.length === 0) return textResult('No queued feed events.')
+      return textResult(events.map((event) => renderFeedElement(event)).join('\n'))
     },
   })
 
   pi.registerTool({
     name: 'feeds_subscribe',
     description:
-      'Subscribe to an optional feed, starting an instance of it. Scope values must match the feed\'s declared scope schema. Returns the instance ID. Pass once=true to stop the instance after its first delivered input.',
+      "Subscribe to an optional feed, starting an instance of it. Scope values must match the feed's declared scope schema. Returns the instance ID. Pass once=true to stop the instance after its first delivered input.",
     parameters: Type.Object({
       feed: Type.String({ description: 'The optional feed to subscribe to (see feeds_status for stopped feeds)' }),
       scope: Type.Optional(
@@ -65,13 +80,13 @@ interface FeedsState {
         Type.Boolean({ description: 'Stop the instance after its first delivered input' }),
       ),
     }),
-    execute: async (_id: unknown, params: { feed: string; scope?: Record<string, string>; once?: boolean }) => {
-      if (!state.runner) return 'agent-feeds is not running.'
+    execute: async (_toolCallId: unknown, params: { feed: string; scope?: Record<string, string>; once?: boolean }) => {
+      if (!state.runner) return textResult('agent-feeds is not running.')
       try {
         const instanceId = state.runner.subscribe(params.feed, params.scope, { once: params.once === true })
-        return `Subscribed: ${instanceId}${params.once === true ? ' (stops after its first delivered input)' : ''}`
+        return textResult(`Subscribed: ${instanceId}${params.once === true ? ' (stops after its first delivered input)' : ''}`)
       } catch (error) {
-        return `Refused: ${(error as Error).message}`
+        return textResult(`Refused: ${(error as Error).message}`)
       }
     },
   })
@@ -83,13 +98,13 @@ interface FeedsState {
     parameters: Type.Object({
       id: Type.String({ description: 'The instance ID returned by feeds_subscribe' }),
     }),
-    execute: async (_id: unknown, params: { id: string }) => {
-      if (!state.runner) return 'agent-feeds is not running.'
+    execute: async (_toolCallId: unknown, params: { id: string }) => {
+      if (!state.runner) return textResult('agent-feeds is not running.')
       try {
         state.runner.unsubscribe(params.id)
-        return `Unsubscribed: ${params.id}`
+        return textResult(`Unsubscribed: ${params.id}`)
       } catch (error) {
-        return `Refused: ${(error as Error).message}`
+        return textResult(`Refused: ${(error as Error).message}`)
       }
     },
   })
@@ -97,9 +112,9 @@ interface FeedsState {
   pi.registerTool({
     name: 'feeds_status',
     description:
-      'List configured agent-feeds: each feed state, queued event count, and last error.',
+      'List configured agent-feeds: always-on feeds with their state, subscribed instances with their IDs, and declared optional feeds shown as stopped (subscribable via feeds_subscribe). Shows queued event counts and last errors.',
     parameters: Type.Object({}),
-    execute: async () => statusText(),
+    execute: async () => textResult(statusText()),
   })
 
   pi.on('session_start', async (event: { sessionId?: string }) => {
