@@ -27,6 +27,9 @@ jobs:
         with:
           ref: main
 
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
       - name: Determine bump type
         id: bump
         run: |
