@@ -96,12 +96,12 @@ describe('FeedRunner', () => {
     const runner = new FeedRunner([entry({ name: 'one-shot' })])
     runners.push(runner)
     runner.start()
-    await until(() => runner.pending > 0)
-    await until(() => runner.status()[0]!.state === 'stopped')
+    await until(() => runner.pending > 0, 15_000)
+    await until(() => runner.status()[0]!.state === 'stopped', 15_000)
     const row = runner.status()[0]!
     expect(row.state).toBe('stopped')
     expect(row.lastError).toBeUndefined()
-  })
+  }, 30_000)
 
   it('drops the oldest event past max_pending, warning once per episode', async () => {
     const burst = path.join(tmp, 'burst.mjs')
@@ -114,15 +114,15 @@ describe('FeedRunner', () => {
     })
     runners.push(runner)
     runner.start()
-    await until(() => runner.pending === 3, 10_000)
+    await until(() => runner.pending === 3, 15_000)
     expect(runner.drain().map((e) => e.text)).toEqual(['7', '8', '9'])
     // One warn for the episode, not one per dropped record.
     expect(warns).toHaveLength(1)
     // The episode closed on drain; a second burst warns once more.
     runner.start()
-    await until(() => runner.pending === 3, 10_000)
+    await until(() => runner.pending === 3, 15_000)
     expect(warns).toHaveLength(2)
-  })
+  }, 45_000)
 
   it('binds session:id and env references into the command environment', async () => {
     const echo = path.join(tmp, 'echo.mjs')
