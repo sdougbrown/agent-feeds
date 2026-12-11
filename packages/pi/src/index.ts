@@ -134,11 +134,13 @@ export default function agentFeedsExtension(pi: any) {
         sessionId: event.sessionId,
         cwd: process.cwd(),
         onEvent: (feedEvent) => {
-          // Push delivery: Pi accepts injected user messages mid-session, so
-          // events reach the model without a poll. If injection is refused
-          // the event stays queued for feeds_check instead.
+          // Push delivery, avenor's shape: Pi's sendUserMessage needs
+          // { deliverAs: 'followUp' } when the agent is busy — bare calls
+          // throw "Agent is already processing". FollowUp queues the event
+          // for the next turn; a refused send leaves it queued for
+          // feeds_check instead.
           try {
-            pi.sendUserMessage(renderFeedElement(feedEvent))
+            pi.sendUserMessage(renderFeedElement(feedEvent), { deliverAs: 'followUp' })
           } catch {
             pi.notify(`agent-feeds: event queued from ${feedEvent.feed}`, 'info')
           }
