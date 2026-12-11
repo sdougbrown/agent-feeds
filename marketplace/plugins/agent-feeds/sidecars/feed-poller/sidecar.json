@@ -1,7 +1,7 @@
 {
-  "sidecars": {
-    "agent-feeds/feed-poller": {
-      "enabled": true
-    }
-  }
+  "command": "node",
+  "args": ["./sidecar.mjs"],
+  "restart_policy": "on-failure",
+  "description": "Polls the agent-feeds control server for queued events and pushes them into active Antigravity conversations.",
+  "display_name": "Agent Feeds Poller"
 }

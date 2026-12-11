@@ -55,10 +55,15 @@ function escapeXml(value) {
     .replaceAll('"', '&quot;')
 }
 
-/** Render an event as the untrusted `<feed name="..." from="...">` element. */
+/** Render an event as the untrusted `<feed name="..." from="...">` element.
+ * Structured `data` rides inside as an escaped nested <data> element, matching
+ * core's renderFeedElement. */
 export function renderFeedElement(event) {
   const from = event.from ? ` from="${escapeXml(event.from)}"` : ''
-  return `<feed name="${escapeXml(event.feed)}"${from}>${escapeXml(event.text)}</feed>`
+  const data = event.data
+    ? `<data>${escapeXml(JSON.stringify(event.data))}</data>`
+    : ''
+  return `<feed name="${escapeXml(event.feed)}"${from}>${data}${escapeXml(event.text)}</feed>`
 }
 
 /**

@@ -6,7 +6,7 @@ How agent-feeds reaches the model in each harness, and what each adapter still o
 |---|---|---|---|---|
 | Claude Code | `marketplace/plugins/agent-feeds` (`.claude-plugin/` + `hooks/hooks.json`) | `@dougbots/agent-feeds-mcp` process | MCP tools + hook `additionalContext` | **Driven live twice**: scratch-config drive, then the real marketplace install from GitHub with the published npm package — tools and hook injection both verified in installed-plugin sessions |
 | Codex | `marketplace/plugins/agent-feeds` (`.codex-plugin/` + `hooks/codex.json`) | `@dougbots/agent-feeds-mcp` process | MCP tools + spool | **Driven live end to end** (codex 0.177.1, gpt-6-luna): hooks fire, MCP tools connect, and the hook→spool→feeds_check round-trip proven with the real pieces |
-| Antigravity | `marketplace/plugins/agent-feeds` (`.antigravity-plugin/` + sidecar) | `@dougbots/agent-feeds-mcp` process | MCP tools + sidecar push | Sidecar conversation discovery needs a live drive |
+| Antigravity | `marketplace/plugins/agent-feeds` (`.antigravity-plugin/` + sidecar) | `@dougbots/agent-feeds-mcp` process | MCP tools + sidecar push | **Driven live** (agy 1.5.28, gemini-4-hydrogen): plugin validates/installs, registration hook fires, and the sidecar's full chain (registry → liveness → drain → `send-message`) proven with the real env; context injection awaits a harness-launched sidecar (see known limits) |
 | pi | `packages/pi` | In-process (extension) | Push via `sendUserMessage` + poll tool | **Driven live** (pi -p -e, glm-flash): 16 events drained verbatim; push delivery still unverified |
 | OpenCode | `packages/opencode` | In-process (plugin) | Poll only (`chat.message` cannot inject) | **Driven live** (opencode run --standalone, glm-flash): 16 events drained verbatim through the V2 tool registration |
 | dsh | — | — | — | Not built. A `SubagentProvider`-style bundle is the likely shape once the other adapters settle |
@@ -34,7 +34,18 @@ Verified live (codex 0.177.1): hooks fire (`hook: SessionStart`, `hook: UserProm
 
 ## Antigravity
 
-Same MCP server; `sidecars/feed-poller/sidecar.mjs` runs as an Antigravity-managed sidecar, polls `/drain`, and pushes events into the active conversation via `agy agentapi send-message` — the mechanism avenor's agy peer-poller proved out. When no conversation is active, drained events fall to the spool for `feeds_check`. The conversation-discovery call is marked TODO(verify) in the script.
+Same MCP server. Push delivery has two layers:
+
+- **Registration (`hooks.json` → `hooks/antigravity/session-start.mjs`):** SessionStart/PreInvocation hooks capture Antigravity's `conversationId` (stdin) and maintain a per-conversation registry under the state dir — agentapi has no list-conversations command, so this registry is how the sidecar knows where to push.
+- **Push (`sidecars/feed-poller/`):** an Antigravity-managed sidecar scans the registry, confirms the conversation is live (`agy agentapi get-conversation-metadata`), drains the control server, and pushes rendered events via `agy agentapi send-message`. With no live conversation, events stay queued for `feeds_check`. Enable it under `"sidecars"` in `~/.gemini/config/config.json`.
+
+Verified live (agy 1.5.28, `gemini-4-hydrogen`): `agy plugin validate` passes (`hooks 1 · mcpServers 1 · sidecars 1`), the registration hook fires per invocation, the MCP server boots, and the sidecar's full chain is proven against a real session — registry scan, liveness RPC, drain (8 events), and an accepted `send-message`. An offline test (`test/sidecar.test.mjs`) drives the loop end to end with a fake `agy` and control server.
+
+Known limits (avenor's peer layer hits the same boundary):
+
+- **The CLI never launches sidecars** — `agy -p` sessions do not start `sidecars/feed-poller/` even when enabled; only the desktop app / full Language Server session does. The CSRF token and sidecar identity are minted per-session by the harness and passed only to processes it launches.
+- **Wake-style delivery is gated** — `send-message --as-user` is refused outside a genuine sidecar process ("can only be used by a sidecar"); the plain `send-message` lands in the desktop app's reactive inbox, which is what wakes or queues into an active turn.
+- **Stale state file:** the control server shuts down with the session, leaving `agent-feeds.json` pointing at a dead port; the sidecar treats drain failures as "nothing queued" and keeps polling.
 
 ## pi
 

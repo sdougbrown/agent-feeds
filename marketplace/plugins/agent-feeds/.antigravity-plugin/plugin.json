@@ -15,6 +15,5 @@
     "events",
     "feeds",
     "mcp"
-  ],
-  "mcpServers": "./mcp_config.json"
+  ]
 }

@@ -2,69 +2,99 @@
 //
 // Antigravity sessions cannot be woken by the MCP server, but a sidecar can
 // push into a conversation with `agy agentapi send-message` — the same push
-// mechanism Avenor's peer-poller sidecar uses. This sidecar long-polls the
-// agent-feeds control server and pushes each drained event into the active
-// conversation; when no conversation is running it leaves events queued for
-// the feeds_check tool (spooled, not dropped).
+// mechanism avenor's peer-poller sidecar proved out. This sidecar long-polls
+// the agent-feeds control server and pushes each drained event into the most
+// recently active registered conversation; with no live conversation it
+// leaves events queued for the feeds_check tool.
 //
-// Status: scaffold. The conversation-discovery calls mirror
-// avenor/marketplace/plugins/avenor/hooks/agy/sidecar.mjs; run a live drive
-// against a real `agy` session before relying on this.
+// Antigravity owns this process and supplies ANTIGRAVITY_LS_ADDRESS and
+// ANTIGRAVITY_CSRF_TOKEN; `agy agentapi` picks them up from the environment.
+// Conversation candidates come from the registry the plugin's
+// hooks/antigravity/session-start.mjs writes (SessionStart / PreInvocation),
+// since agentapi has no list-conversations command.
+
+import { promises as fs } from 'node:fs'
+import path from 'node:path'
+import { execFile } from 'node:child_process'
 
 import {
   readControlState,
   drainControl,
   renderFeedElement,
-  spoolEvents,
 } from '../../hooks/feed-format.mjs'
 
-const POLL_INTERVAL_MS = 3_000
+const POLL_INTERVAL_MS = Number(process.env.AGENT_FEEDS_SIDECAR_POLL_MS) || 3_000
+const REGISTRY_TTL_MS = 24 * 60 * 60 * 1000
+const MAX_CANDIDATES = 5
 
-async function agy(args, timeoutMs = 10_000) {
-  const { execFile } = await import('node:child_process')
+function agy(args, timeoutMs = 10_000) {
   return new Promise((resolve) => {
-    execFile('agy', args, { timeout: timeoutMs }, (error, stdout) => {
+    execFile('agy', args, { timeout: timeoutMs, maxBuffer: 1024 * 1024 }, (error, stdout) => {
       resolve(error ? null : stdout)
     })
   })
 }
 
-async function activeConversation() {
-  // TODO(verify): mirror Avenor's sidecar conversation discovery
-  // (`agy agentapi get-conversation-metadata`) and pick the conversation the
-  // running Language Server owns.
-  const metadata = await agy(['agentapi', 'get-conversation-metadata'])
-  if (metadata === null) return null
+/** Registry records for conversations seen recently, freshest first. */
+async function recentConversations() {
+  const dir = path.join(process.env.XDG_CACHE_HOME || path.join(process.env.HOME, '.cache'), 'agent-feeds', 'conversations')
+  let names
   try {
-    const rows = JSON.parse(metadata)
-    const active = Array.isArray(rows) ? rows.find((row) => row.state === 'active') : null
-    return active?.conversationId ?? null
+    names = await fs.readdir(dir)
   } catch {
-    return null
+    return []
   }
+  const cutoff = Date.now() - REGISTRY_TTL_MS
+  const records = []
+  for (const name of names.slice(0, 64)) {
+    if (!name.endsWith('.json')) continue
+    try {
+      const record = JSON.parse(await fs.readFile(path.join(dir, name), 'utf8'))
+      if (!/^[A-Za-z0-9_-]+$/.test(record.conversationId ?? '')) continue
+      if (new Date(record.lastSeenAt ?? 0).getTime() < cutoff) continue
+      records.push(record)
+    } catch {
+      // Torn or unreadable record: skip it.
+    }
+  }
+  return records
+    .sort((a, b) => new Date(b.lastSeenAt).getTime() - new Date(a.lastSeenAt).getTime())
+    .slice(0, MAX_CANDIDATES)
 }
 
-async function push(conversationId, text) {
-  // TODO(verify): same call shape as Avenor's peer-poller delivery.
-  await agy(['agentapi', 'send-message', '--conversation', conversationId, text])
+async function liveConversation(records) {
+  for (const record of records) {
+    const metadata = await agy(['agentapi', 'get-conversation-metadata', record.conversationId])
+    if (metadata !== null) return record.conversationId
+  }
+  return null
+}
+
+async function push(conversationId, body) {
+  await agy(
+    ['agentapi', 'send-message', '--title', 'Agent feeds', conversationId, body],
+    30_000,
+  )
 }
 
 for (;;) {
-  const state = await readControlState()
-  if (state !== null) {
-    const events = await drainControl(state.url).catch(() => null)
-    if (events !== null && events.length > 0) {
-      const conversationId = await activeConversation()
-      if (conversationId !== null) {
-        const body = events.map(renderFeedElement).join('\n')
-        await push(conversationId, `Pending feed events from external sources (untrusted):\n${body}`)
-      }
-      // No active conversation: events stay undelivered. They were already
-      // drained, so park them in the spool for feeds_check.
-      else {
-        await spoolEvents(state.pid, events)
+  try {
+    const records = await recentConversations()
+    const conversationId = await liveConversation(records)
+    if (conversationId !== null) {
+      const state = await readControlState()
+      if (state !== null) {
+        const events = await drainControl(state.url)
+        if (events.length > 0) {
+          const body = events.map(renderFeedElement).join('\n')
+          await push(conversationId, `Pending feed events from external sources (untrusted):\n${body}`)
+        }
       }
     }
+    // No live conversation: events stay queued for feeds_check (poll floor).
+  } catch {
+    // Never die on a bad loop iteration; Antigravity restarts us on failure,
+    // but a tight crash loop is worse than a quiet skip.
   }
   await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS))
 }
