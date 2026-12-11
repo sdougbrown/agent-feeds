@@ -1,0 +1,49 @@
+# Agent Feeds plugin
+
+One plugin directory, four harness manifest sets, one MCP server underneath:
+
+| Harness | Manifest | Delivery |
+|---|---|---|
+| Claude Code | `.claude-plugin/plugin.json` + `hooks/hooks.json` | MCP tools + hook-injected context |
+| Codex | `.codex-plugin/plugin.json` + `hooks/codex.json` | MCP tools + spooled hook delivery |
+| Antigravity | `.antigravity-plugin/plugin.json` + `mcp_config.json` + `sidecars/feed-poller/` | MCP tools + sidecar push |
+| pi / OpenCode | separate npm packages (`packages/pi`, `packages/opencode`) | in-process runner + push/poll tools |
+
+All four consume the same published MCP server (`@dougbots/agent-feeds-mcp`), which loads feed manifests, runs every feed command, and queues events. Hooks and sidecars drain the queue out of process through the control server; the MCP tools drain it in-process.
+
+## Install (Claude Code)
+
+```sh
+claude plugin marketplace add sdougbrown/agent-feeds
+claude plugin install agent-feeds@agent-feeds
+```
+
+## Install (Codex)
+
+```sh
+codex plugin marketplace add sdougbrown/agent-feeds
+codex plugin add agent-feeds@agent-feeds
+```
+
+## Install (Antigravity)
+
+```sh
+agy plugin install /absolute/path/to/agent-feeds/marketplace/plugins/agent-feeds
+```
+
+Then enable the sidecar in `~/.gemini/config/config.json`:
+
+```json
+{ "sidecars": { "agent-feeds/feed-poller": { "enabled": true } } }
+```
+
+## Verification
+
+- `feeds_status` lists each feed with its state and queued count.
+- `feeds_check` returns any queued events as `<feed>` elements.
+- Claude Code: events queued between prompts arrive as hook context automatically.
+
+## Known gaps (v0 scaffold)
+
+- Codex hook output has no context-injection channel; drained events spool to disk and reach the model via `feeds_check`.
+- The Antigravity sidecar's conversation discovery and push calls need a live drive to verify.

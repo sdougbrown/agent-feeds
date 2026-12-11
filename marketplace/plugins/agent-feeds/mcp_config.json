@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "agent-feeds": {
+      "command": "npx",
+      "args": ["-y", "@dougbots/agent-feeds-mcp"]
+    }
+  }
+}

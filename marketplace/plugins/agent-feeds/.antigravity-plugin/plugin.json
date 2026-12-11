@@ -1,0 +1,20 @@
+{
+  "name": "agent-feeds",
+  "displayName": "Agent Feeds",
+  "version": "0.1.0",
+  "description": "Subscribe your Antigravity session to external event sources: manifest-driven feeds with a push sidecar and on-demand polling.",
+  "author": {
+    "name": "Doug Brown",
+    "url": "https://github.com/sdougbrown"
+  },
+  "homepage": "https://github.com/sdougbrown/agent-feeds",
+  "repository": "https://github.com/sdougbrown/agent-feeds",
+  "license": "MIT",
+  "keywords": [
+    "agents",
+    "events",
+    "feeds",
+    "mcp"
+  ],
+  "mcpServers": "./mcp_config.json"
+}

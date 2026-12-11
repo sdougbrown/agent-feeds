@@ -1,0 +1,27 @@
+{
+  "description": "Agent Feeds Claude Code hook layer: drains queued feed events into the session's context at session start and on every user prompt, so the model hears about external events without calling feeds_check unprompted.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/drain.mjs",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/drain.mjs",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}

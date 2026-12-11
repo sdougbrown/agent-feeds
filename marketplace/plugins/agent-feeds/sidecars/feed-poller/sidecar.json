@@ -1,0 +1,7 @@
+{
+  "sidecars": {
+    "agent-feeds/feed-poller": {
+      "enabled": true
+    }
+  }
+}

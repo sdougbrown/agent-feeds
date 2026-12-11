@@ -1,0 +1,241 @@
+import { promises as fs } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
+import type { FeedEntry, FilterSpec, OnIdle, RawFeedEntry } from './types.js'
+import { FEED_NAME_PATTERN } from './types.js'
+
+export const MANIFEST_VERSION = 1
+
+export class ManifestError extends Error {
+  constructor(
+    message: string,
+    readonly source?: string,
+  ) {
+    super(source ? `${source}: ${message}` : message)
+    this.name = 'ManifestError'
+  }
+}
+
+const MANIFEST_EXTENSIONS = new Set(['.json'])
+const ON_IDLE_VALUES: OnIdle[] = ['wake', 'hold']
+
+/**
+ * Paths a session's feeds are discovered from, in order:
+ * 1. `AGENT_FEEDS_PATH` (OS path-list separated), when set
+ * 2. `$XDG_CONFIG_HOME/agent-feeds/feeds/` (default XDG directory)
+ */
+export function discoverManifestPaths(
+  env: Record<string, string | undefined> = process.env,
+): string[] {
+  const paths: string[] = []
+  const fromEnv = env.AGENT_FEEDS_PATH
+  if (fromEnv && fromEnv.trim() !== '') {
+    for (const part of fromEnv.split(path.delimiter)) {
+      if (part.trim() !== '') paths.push(part)
+    }
+  }
+  if (env.AGENT_FEEDS_DEFAULTS !== 'false') {
+    const configHome = env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config')
+    paths.push(path.join(configHome, 'agent-feeds', 'feeds'))
+  }
+  return paths
+}
+
+async function listManifestFiles(discoveredPath: string): Promise<string[]> {
+  const absolute = discoveredPath.startsWith('~')
+    ? path.join(os.homedir(), discoveredPath.slice(1))
+    : path.resolve(discoveredPath)
+  let stat
+  try {
+    stat = await fs.stat(absolute)
+  } catch {
+    return [] // A missing path is ignored, not an error.
+  }
+  if (stat.isFile()) return [absolute]
+  const names = (await fs.readdir(absolute)).sort()
+  return names
+    .filter((name) => MANIFEST_EXTENSIONS.has(path.extname(name)))
+    .map((name) => path.join(absolute, name))
+}
+
+/**
+ * Discover manifest files, parse them, and validate every entry.
+ * Loading is all-or-nothing: any schema error, duplicate name, or bad shape
+ * throws a ManifestError naming the offending file.
+ */
+export async function loadManifests(paths: string[]): Promise<FeedEntry[]> {
+  const files: string[] = []
+  for (const discovered of paths) files.push(...(await listManifestFiles(discovered)))
+  const unique = [...new Set(files)].sort()
+
+  const byName = new Map<string, FeedEntry>()
+  for (const file of unique) {
+    const entries = parseManifest(await fs.readFile(file, 'utf8'), file)
+    for (const entry of entries) {
+      const existing = byName.get(entry.name)
+      if (existing) {
+        throw new ManifestError(
+          `feed "${entry.name}" is defined by both ${existing.source} and ${file}`,
+          file,
+        )
+      }
+      byName.set(entry.name, entry)
+    }
+  }
+  return [...byName.values()]
+}
+
+/** Parse and validate one manifest file's text. */
+export function parseManifest(text: string, source: string): FeedEntry[] {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch (error) {
+    throw new ManifestError(`invalid JSON: ${(error as Error).message}`, source)
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new ManifestError('manifest must be a JSON object', source)
+  }
+  const root = parsed as Record<string, unknown>
+  if (root.version !== MANIFEST_VERSION) {
+    throw new ManifestError(`"version" must be ${MANIFEST_VERSION}`, source)
+  }
+  if (typeof root.feeds !== 'object' || root.feeds === null || Array.isArray(root.feeds)) {
+    throw new ManifestError('"feeds" must be an object', source)
+  }
+  const allowed = new Set(['version', 'feeds'])
+  for (const key of Object.keys(root)) {
+    if (!allowed.has(key)) throw new ManifestError(`unknown field "${key}"`, source)
+  }
+
+  const entries: FeedEntry[] = []
+  for (const [name, raw] of Object.entries(root.feeds as Record<string, RawFeedEntry>)) {
+    if (!FEED_NAME_PATTERN.test(name)) {
+      throw new ManifestError(
+        `feed name "${name}" must match ${FEED_NAME_PATTERN}`,
+        source,
+      )
+    }
+    entries.push(validateEntry(name, raw, source))
+  }
+  return entries
+}
+
+function validateEntry(name: string, raw: RawFeedEntry, source: string): FeedEntry {
+  const allowed = new Set([
+    'description',
+    'command',
+    'env',
+    'restart',
+    'on_idle',
+    'max_pending',
+    'filter',
+  ])
+  for (const key of Object.keys(raw)) {
+    if (!allowed.has(key)) {
+      throw new ManifestError(`feed "${name}": unknown field "${key}"`, source)
+    }
+  }
+
+  const command = raw.command
+  if (
+    !Array.isArray(command) ||
+    command.length === 0 ||
+    command.some((part) => typeof part !== 'string' || part === '')
+  ) {
+    throw new ManifestError(
+      `feed "${name}": "command" must be a non-empty array of strings`,
+      source,
+    )
+  }
+
+  const env: Record<string, string> = {}
+  if (raw.env !== undefined) {
+    if (typeof raw.env !== 'object' || raw.env === null || Array.isArray(raw.env)) {
+      throw new ManifestError(`feed "${name}": "env" must be an object`, source)
+    }
+    for (const [key, value] of Object.entries(raw.env as Record<string, unknown>)) {
+      if (typeof value !== 'string') {
+        throw new ManifestError(`feed "${name}": env "${key}" must be a string`, source)
+      }
+      env[key] = value
+    }
+  }
+
+  const onIdle = raw.on_idle === undefined ? 'wake' : raw.on_idle
+  if (!ON_IDLE_VALUES.includes(onIdle as OnIdle)) {
+    throw new ManifestError(
+      `feed "${name}": "on_idle" must be "wake" or "hold"`,
+      source,
+    )
+  }
+
+  const maxPending = raw.max_pending === undefined ? 16 : raw.max_pending
+  if (typeof maxPending !== 'number' || !Number.isInteger(maxPending) || maxPending < 0) {
+    throw new ManifestError(
+      `feed "${name}": "max_pending" must be a non-negative integer`,
+      source,
+    )
+  }
+
+  const filter = validateFilter(name, raw.filter, source)
+
+  return {
+    name,
+    description: typeof raw.description === 'string' ? raw.description : '',
+    command: command as string[],
+    env,
+    restart: raw.restart === true,
+    onIdle: onIdle as OnIdle,
+    maxPending,
+    filter,
+    source,
+  }
+}
+
+function validateFilter(name: string, filter: unknown, source: string): FilterSpec | undefined {
+  if (filter === undefined) return undefined
+  if (typeof filter !== 'object' || filter === null || Array.isArray(filter)) {
+    throw new ManifestError(`feed "${name}": "filter" must be an object`, source)
+  }
+  const f = filter as Record<string, unknown>
+  const allowed = new Set(['question', 'min_no_probability', 'command'])
+  for (const key of Object.keys(f)) {
+    if (!allowed.has(key)) {
+      throw new ManifestError(`feed "${name}": unknown filter field "${key}"`, source)
+    }
+  }
+  const hasQuestion = f.question !== undefined
+  const hasCommand = f.command !== undefined
+  if (hasQuestion === hasCommand) {
+    throw new ManifestError(
+      `feed "${name}": "filter" must set exactly one of "question" or "command"`,
+      source,
+    )
+  }
+  if (hasQuestion) {
+    if (typeof f.question !== 'string' || f.question === '') {
+      throw new ManifestError(`feed "${name}": filter "question" must be a non-empty string`, source)
+    }
+    const min = f.min_no_probability ?? 0.6
+    if (typeof min !== 'number' || min <= 0.5 || min > 1) {
+      throw new ManifestError(
+        `feed "${name}": "min_no_probability" must be > 0.5 and <= 1`,
+        source,
+      )
+    }
+    return { question: f.question, minNoProbability: min }
+  }
+  if (
+    !Array.isArray(f.command) ||
+    f.command.length === 0 ||
+    f.command.some((part: unknown) => typeof part !== 'string' || part === '')
+  ) {
+    throw new ManifestError(
+      `feed "${name}": filter "command" must be a non-empty array of strings`,
+      source,
+    )
+  }
+  return { command: f.command as string[] }
+}

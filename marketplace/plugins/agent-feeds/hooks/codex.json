@@ -1,0 +1,27 @@
+{
+  "description": "Agent Feeds Codex hook layer: same drain contract as the Claude Code layer. Codex's hook output schema does not support additionalContext the way Claude Code's does, so drained events are written to a spool file the feeds_check tool reads first; the hook itself only verifies the control server is reachable. Revisit when Codex ships a context-injection hook output.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ${PLUGIN_ROOT}/hooks/drain.mjs --spool",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ${PLUGIN_ROOT}/hooks/drain.mjs --spool",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}

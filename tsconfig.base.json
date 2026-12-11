@@ -1,0 +1,8 @@
+{
+  "compilerOptions": {
+    "paths": {
+      "@dougbots/agent-feeds-core": ["./packages/core/src/index.ts"],
+      "@dougbots/agent-feeds-core/*": ["./packages/core/src/*"]
+    }
+  }
+}
