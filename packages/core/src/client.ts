@@ -26,14 +26,25 @@ export async function statusRemote(
   return (await response.json()) as { feeds: FeedStatusRow[] }
 }
 
+/** What a caller tells the control server about itself: its session id (when
+ * the harness provides one) and its parent pid chain, the same-harness proof
+ * that lets an unclaimed server adopt without cross-session races. */
+export interface DrainIdentity {
+  sessionId?: string | null
+  ppidChain?: number[]
+}
+
 export async function drainRemote(
   baseUrl: string,
   feed?: string,
   timeoutMs = 5_000,
+  identity: DrainIdentity = {},
 ): Promise<FeedEvent[]> {
   const path = feed ? `/drain/${feed}` : '/drain'
   const response = await fetch(new URL(path, baseUrl), {
     method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(identity),
     signal: AbortSignal.timeout(timeoutMs),
   })
   if (!response.ok) throw new Error(`control ${path} failed: ${response.status}`)
@@ -96,6 +107,15 @@ export async function readSpool(pid?: number): Promise<FeedEvent[]> {
         if (typeof parsed.from === 'string') event.from = parsed.from
         if (typeof parsed.data === 'object' && parsed.data !== null && !Array.isArray(parsed.data)) {
           event.data = parsed.data as Record<string, unknown>
+        }
+        if (typeof parsed.image === 'object' && parsed.image !== null && !Array.isArray(parsed.image)) {
+          const image = parsed.image as Record<string, unknown>
+          if (typeof image.path === 'string' && image.path !== '') {
+            event.image = { path: image.path }
+            if (typeof image.media === 'string' && image.media !== '') {
+              event.image.media = image.media
+            }
+          }
         }
         events.push(event)
       }

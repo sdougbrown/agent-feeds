@@ -138,7 +138,7 @@ One JSON object per line:
 
 - `text` is required; `from` is optional; `data` (poo #588) is an optional structured JSON object — the producer's derivation of the event, carried through to delivery and the question filter; `id` is reserved and ignored; unknown fields are ignored; blank lines are skipped.
 - `data` that is not a JSON object is a protocol fault. Maximum line length is 1 MiB.
-- `image` is not supported in v1; a line carrying it fails the attempt.
+- `image` (poo's `{path, media}` reference) is **degraded, never fatal**: a well-formed reference renders as an escaped `[image: <path>]` marker in the delivery element; a malformed one is stripped. An image line must not fail the attempt — producers advance their cursors on queue, so a faulted attempt loses the message for good.
 - Any protocol violation fails the attempt: the process is stopped and restarted per `restart`.
 
 ## Delivery element

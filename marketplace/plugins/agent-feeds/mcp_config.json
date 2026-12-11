@@ -2,7 +2,13 @@
   "mcpServers": {
     "agent-feeds": {
       "command": "npx",
-      "args": ["-y", "@dougbots/agent-feeds-mcp"]
+      "args": [
+        "-y",
+        "@dougbots/agent-feeds-mcp"
+      ],
+      "env": {
+        "AGENT_FEEDS_HARNESS": "codex"
+      }
     }
   }
 }

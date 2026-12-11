@@ -87,6 +87,8 @@ export interface FeedRecord {
   from?: string
   /** Structured side channel (poo #588): the producer's derivation of the event. */
   data?: Record<string, unknown>
+  /** poo's image reference, degraded to a marker in delivery (never a fault). */
+  image?: { path: string; media?: string }
 }
 
 /** A record that has passed filtering and entered the delivery queue. */

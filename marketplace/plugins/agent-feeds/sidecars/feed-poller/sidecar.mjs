@@ -18,8 +18,7 @@ import path from 'node:path'
 import { execFile } from 'node:child_process'
 
 import {
-  readControlState,
-  drainControl,
+  drainOwnServer,
   renderFeedElement,
 } from '../../hooks/feed-format.mjs'
 
@@ -82,16 +81,17 @@ for (;;) {
     const records = await recentConversations()
     const conversationId = await liveConversation(records)
     if (conversationId !== null) {
-      const state = await readControlState()
-      if (state !== null) {
-        const events = await drainControl(state.url)
-        if (events.length > 0) {
-          const body = events.map(renderFeedElement).join('\n')
-          await push(conversationId, `Pending feed events from external sources (untrusted):\n${body}`)
-        }
+      // Drain with the freshest registered conversation as the session
+      // identity: the guard releases this session's events and refuses
+      // foreign ones. No live conversation → no drain, events stay queued
+      // for feeds_check (poll floor).
+      const sessionId = records[0]?.conversationId ?? null
+      const matched = await drainOwnServer(sessionId, [])
+      if (matched !== null && matched.events.length > 0) {
+        const body = matched.events.map(renderFeedElement).join('\n')
+        await push(conversationId, `Pending feed events from external sources (untrusted):\n${body}`)
       }
     }
-    // No live conversation: events stay queued for feeds_check (poll floor).
   } catch {
     // Never die on a bad loop iteration; Antigravity restarts us on failure,
     // but a tight crash loop is worse than a quiet skip.

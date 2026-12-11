@@ -311,6 +311,21 @@ export class FeedRunner {
     return total
   }
 
+  /**
+   * Put drained events back at the front of their queues, in order — the
+   * wake layer's undo when a resume fails to spawn. Without this, a failed
+   * wake would swallow the events it drained.
+   */
+  requeue(events: FeedEvent[]): void {
+    // The queue is FIFO with no prepend; drain everything, interleave, and
+    // put it all back so the requeued events land ahead of the rest.
+    for (const instance of this.instances.values()) {
+      const held = instance.queue.drainAll()
+      const mine = events.filter((e) => e.feed === instance.entry.name)
+      for (const event of [...mine, ...held]) instance.queue.push(event)
+    }
+  }
+
   private validateScope(
     entry: FeedEntry,
     scope: Record<string, string> | undefined,

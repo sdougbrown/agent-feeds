@@ -207,6 +207,16 @@ export async function runCommandFilter(
     const outRecord: FeedRecord = { feed: record.feed, text: obj.text }
     if (typeof obj.from === 'string' && obj.from !== '') outRecord.from = obj.from
     if (obj.data !== undefined) outRecord.data = obj.data as Record<string, unknown>
+    // Image passthrough, same degrade-as-marker contract as the protocol.
+    if (typeof obj.image === 'object' && obj.image !== null && !Array.isArray(obj.image)) {
+      const image = obj.image as Record<string, unknown>
+      if (typeof image.path === 'string' && image.path !== '') {
+        outRecord.image = { path: image.path }
+        if (typeof image.media === 'string' && image.media !== '') {
+          outRecord.image.media = image.media
+        }
+      }
+    }
     out.push(outRecord)
   }
   return out

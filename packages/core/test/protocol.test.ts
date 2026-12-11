@@ -33,8 +33,8 @@ describe('parseMessageLine', () => {
     expect(() => parseMessageLine('[]', 'f')).toThrow(ProtocolError)
   })
 
-  it('rejects images in v1', () => {
-    expect(() => parseMessageLine('{"image":{"path":"a.png"}}', 'f')).toThrow(/not supported/)
+  it('an image-only line (no text) still faults on the missing text, not the image', () => {
+    expect(() => parseMessageLine('{"image":{"path":"a.png"}}', 'f')).toThrow(/"text" is required/)
   })
 
   it('accepts a structured data object (poo #588)', () => {
@@ -48,6 +48,33 @@ describe('parseMessageLine', () => {
   it('rejects non-object data', () => {
     expect(() => parseMessageLine('{"text":"x","data":[1,2]}', 'f')).toThrow(/"data" must be a JSON object/)
     expect(() => parseMessageLine('{"text":"x","data":"nope"}', 'f')).toThrow(/"data" must be a JSON object/)
+  })
+
+  it('degrades poo image references to a marker instead of faulting (issue #4)', () => {
+    const record = parseMessageLine(
+      '{"text":"saw this","from":"bot","image":{"path":"/tmp/pic.png","media":"image/png"}}',
+      'f',
+    )
+    expect(record.image).toEqual({ path: '/tmp/pic.png', media: 'image/png' })
+    const xml = renderFeedElement(record)
+    expect(xml).toBe(
+      '<feed name="f" from="bot">saw this [image: /tmp/pic.png]</feed>',
+    )
+  })
+
+  it('never faults on malformed image fields — the event still arrives', () => {
+    for (const line of [
+      '{"text":"x","image":"not-an-object"}',
+      '{"text":"x","image":[1]}',
+      '{"text":"x","image":{"media":"image/png"}}',
+      '{"text":"x","image":{"path":""}}',
+      '{"text":"x","image":{"path":42}}',
+    ]) {
+      const record = parseMessageLine(line, 'f')
+      expect(record.text).toBe('x')
+      expect(record.image).toBeUndefined()
+      expect(renderFeedElement(record)).toBe('<feed name="f">x</feed>')
+    }
   })
 })
 

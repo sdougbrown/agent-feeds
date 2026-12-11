@@ -200,6 +200,7 @@ matching `git diff --name-only <base>...HEAD` against the feature map's globs:
 | In-process adapters (OpenCode, Pi) | `features/in-process-adapters.md` |
 | Marketplace install (Claude Code) | `features/marketplace-install.md` |
 | Antigravity sidecar push | `features/antigravity-sidecar.md` |
+| Idle wake (open-but-idle sessions) | `features/idle-wake.md` |
 
 A proof passes when the doctor is green, each selected feature's drive reaches its
 observable end state (the model reporting real events), and the evidence survives
@@ -222,9 +223,11 @@ the report; passing unit tests do not substitute.
 - **Pi trust:** `-p` cannot answer the project-trust prompt; use `-e <path>`.
 - **Claude tool names** are `mcp__agent-feeds__<tool>` — pass each as a separate
   `--allowedTools` value; a comma-separated single value reads as one name.
-- **One control server per user** — the state file is last-writer-wins; never run
-  two MCP-hosted sessions concurrently (pi/opencode in-process sessions are
-  unaffected).
+- **One control server per user is over** — state is session-scoped
+  (`agent-feeds-<sessionId>.json`, written when a session's hooks adopt the
+  server) and drains are guarded, so two sessions on one machine no longer
+  steal each other's events. Codex callers without a session id in their
+  hook input keep legacy single-session semantics.
 - **Codex cwd poisons npx:** running `codex exec` inside a bun-workspace repo
   without `node_modules/.bin` (e.g. the agent-feeds repo itself) makes
   `npx -y @dougbots/agent-feeds-mcp` exit 127 silently — the MCP server never

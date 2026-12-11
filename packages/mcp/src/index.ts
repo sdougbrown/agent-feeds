@@ -21,6 +21,9 @@
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { z } from 'zod'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 
 import {
   discoverManifestPaths,
@@ -28,14 +31,37 @@ import {
   FeedRunner,
   renderFeedElement,
   startControlServer,
+  startWakeLoop,
   readSpool,
   renderStatus,
   type FeedEvent,
 } from '@dougbots/agent-feeds-core'
 
 const sessionId = process.env.AGENT_FEEDS_SESSION_ID
+const harness = process.env.AGENT_FEEDS_HARNESS ?? null
 const cwd = process.env.AGENT_FEEDS_CWD || process.cwd()
 const log = (message: string) => process.stderr.write(`agent-feeds-mcp: ${message}\n`)
+
+/**
+ * The wake command for this harness, from `~/.config/agent-feeds/config.json`:
+ * `{"wake": {"claude": ["claude", "--resume", "{sessionId}", "-p"], ...}}`.
+ * Always-on once configured; null means delivery stays prompt-boundary + poll.
+ */
+function loadWakeCommand(): string[] | null {
+  if (harness === null) return null
+  const configDir = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config')
+  try {
+    const config = JSON.parse(
+      fs.readFileSync(path.join(configDir, 'agent-feeds', 'config.json'), 'utf8'),
+    ) as { wake?: Record<string, unknown> }
+    const command = config.wake?.[harness]
+    if (!Array.isArray(command) || command.length === 0) return null
+    if (command.some((arg) => typeof arg !== 'string')) return null
+    return command as string[]
+  } catch {
+    return null
+  }
+}
 
 async function main(): Promise<void> {
   const { paths, projectPath } = discoverManifestPaths(process.env, cwd)
@@ -58,9 +84,25 @@ async function main(): Promise<void> {
   const control = await startControlServer(runner)
   log(`control server at ${control.url}`)
 
+  const wakeCommand = loadWakeCommand()
+  if (wakeCommand !== null) {
+    startWakeLoop(runner, {
+      command: wakeCommand,
+      getSessionId: () => control.getSession()?.sessionId ?? null,
+      isBusy: () => control.getSession()?.busy ?? false,
+      lastHeartbeatAt: () => {
+        const session = control.getSession()
+        return session ? Date.parse(session.updatedAt) : 0
+      },
+      afterWake: () => control.unbind(),
+      logger: log,
+    })
+    log(`wake enabled for harness "${harness}"`)
+  }
+
   const server = new McpServer({
     name: 'agent-feeds',
-    version: '0.1.0',
+    version: '0.2.0',
   })
 
   server.registerTool(
