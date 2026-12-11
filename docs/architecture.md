@@ -38,7 +38,7 @@ The runner is the single source of truth for the queue; adapters choose whether 
 
 ## How manifests are registered with a session
 
-There is no per-session registration — manifests are discovered at runner boot. `AGENT_FEEDS_PATH` overrides everything; otherwise the nearest `.agents/feeds/` above the working directory loads as **project scope** (entries must be `optional: true` — a repo offers feeds, nothing runs until `feeds_subscribe`), and the user's `$XDG_CONFIG_HOME/agent-feeds/feeds/` loads as user scope. Schema errors and duplicate names across scopes fail the load and name the offending file.
+There is no per-session registration — manifests are discovered at runner boot. `AGENT_FEEDS_PATH` overrides everything; otherwise the nearest `.agents/feeds/` above the working directory loads as **project scope** (entries must be `optional: true` — a repo offers feeds, nothing runs until `feeds_subscribe`), and the user's `$XDG_CONFIG_HOME/agent-feeds/feeds/` loads as user scope. User-scope manifests may also name **commands** whose stdout is a manifest (poo's `feeds.commands`, evaluated at boot; user scope only — project manifests never run code). Schema errors and duplicate names across scopes fail the load and name the offending file.
 
 ## The control server
 

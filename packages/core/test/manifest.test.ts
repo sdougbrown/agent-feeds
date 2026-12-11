@@ -224,6 +224,142 @@ describe('discoverManifestPaths', () => {
   })
 })
 
+describe('manifest-source commands', () => {
+  const dir = path.join('/tmp', `agent-feeds-cmds-${Date.now()}`)
+
+  it('executes commands at load and validates their output like a file', async () => {
+    fs.mkdirSync(dir, { recursive: true })
+    const file = path.join(dir, 'feeds.json')
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        version: 1,
+        commands: [
+          [
+            'node',
+            '-e',
+            `console.log(JSON.stringify({ version: 1, feeds: { "from-command": { command: ['node', '-e', 'console.log(JSON.stringify({text:"hello-command"}))'] } } }))`,
+          ],
+        ],
+        feeds: {},
+      }),
+    )
+    try {
+      const entries = await loadManifests([file], { cwd: dir })
+      expect(entries).toHaveLength(1)
+      expect(entries[0]!.name).toBe('from-command')
+      expect(entries[0]!.source).toContain('"node"')
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('rejects commands in project scope', async () => {
+    const project = path.join(dir, 'proj', '.agents', 'feeds')
+    fs.mkdirSync(project, { recursive: true })
+    const file = path.join(project, 'feeds.json')
+    fs.writeFileSync(
+      file,
+      JSON.stringify({ version: 1, commands: [['node', '-e', 'console.log(1)']], feeds: {} }),
+    )
+    try {
+      const error = await loadManifests([project], { projectPaths: [project] }).then(
+        () => null,
+        (e: unknown) => e as Error,
+      )
+      expect(error!.message).toContain('not allowed in project-scope')
+      expect(error!.message).toContain(file)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('rejects a duplicate name across a file and a command, naming both', async () => {
+    fs.mkdirSync(dir, { recursive: true })
+    const file = path.join(dir, 'feeds.json')
+    const emitted = path.join(dir, 'emit.mjs')
+    fs.writeFileSync(
+      emitted,
+      `console.log(JSON.stringify({ version: 1, feeds: { clash: { command: ['x'] } } }))`,
+    )
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        version: 1,
+        commands: [['node', emitted]],
+        feeds: { clash: { command: ['y'] } },
+      }),
+    )
+    try {
+      const error = await loadManifests([file], { cwd: dir }).then(
+        () => null,
+        (e: unknown) => e as Error,
+      )
+      expect(error!.message).toContain('defined by both')
+      expect(error!.message).toContain('clash')
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('fails the load naming the command on non-zero exit and bad output', async () => {
+    fs.mkdirSync(dir, { recursive: true })
+    const badExit = path.join(dir, 'bad-exit.json')
+    const badOutput = path.join(dir, 'bad-output.json')
+    fs.writeFileSync(
+      badExit,
+      JSON.stringify({
+        version: 1,
+        commands: [['node', '-e', 'console.error("boom"); process.exit(3)']],
+        feeds: {},
+      }),
+    )
+    fs.writeFileSync(
+      badOutput,
+      JSON.stringify({
+        version: 1,
+        commands: [['node', '-e', 'console.log("not a manifest")']],
+        feeds: {},
+      }),
+    )
+    try {
+      const exitError = await loadManifests([badExit]).then(() => null, (e: unknown) => e as Error)
+      expect(exitError!.message).toContain('exited 3')
+      expect(exitError!.message).toContain('boom')
+
+      const outputError = await loadManifests([badOutput]).then(
+        () => null,
+        (e: unknown) => e as Error,
+      )
+      expect(outputError!.message).toContain('not a manifest')
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('times out a hung command within its budget', async () => {
+    fs.mkdirSync(dir, { recursive: true })
+    const file = path.join(dir, 'hung.json')
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        version: 1,
+        commands: [['node', '-e', 'setInterval(() => {}, 1000)']],
+        feeds: {},
+      }),
+    )
+    try {
+      const error = await loadManifests([file], { commandTimeoutMs: 500 }).then(
+        () => null,
+        (e: unknown) => e as Error,
+      )
+      expect(error!.message).toMatch(/timed out after 500ms/)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
 describe('project-scope opt-in rule', () => {
   const dir = path.join('/tmp', `agent-feeds-scope-${Date.now()}`)
 

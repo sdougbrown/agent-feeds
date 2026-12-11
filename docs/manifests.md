@@ -8,6 +8,28 @@ Feed manifests declare the external event sources a session subscribes to. Disco
 
 A path may be a file or a directory (only `.json` files load from directories). Loading is all-or-nothing: a schema error or duplicate name fails the load and names the offending file. A missing path is ignored, not an error.
 
+## Commands as manifest sources
+
+A manifest may also name commands whose stdout is a manifest, poo-style:
+
+```json
+{
+  "version": 1,
+  "commands": [
+    ["avenor", "manifest", "feed", "--bind-host=myagent"],
+    ["/usr/local/bin/my-feed-broker"]
+  ],
+  "feeds": {}
+}
+```
+
+- Commands run once at load, in declaration order, beside the file's own feeds. Bare argv — no shell — with the host environment inherited and stdin not connected. They run in the runner's working directory.
+- Each command's stdout is a manifest, checked exactly as a file's: same schema, same duplicate-name rule. A failure names the command by its argv (`command: ["avenor", ...]`); a non-zero exit fails with the command's stderr; the budget is 30 seconds, after which the command is killed.
+- Command output may not itself declare `commands` — one level, like poo.
+- **User scope only.** A project-scope manifest (`.agents/feeds/`) that declares `commands` fails the load: a committed manifest that runs code executes for everyone who clones the repo. Declare commands in user-scope manifests — `AGENT_FEEDS_PATH` targets or the global config directory — where they are your own hand.
+
+The wrapper-launcher flow this enables: stage one tiny user-scope manifest that names a broker command, and the session's manifests arrive from the command at boot — no temp dirs to manage.
+
 ## Scopes
 
 - **Project scope** (`.agents/feeds/`, nearest directory wins walking up from the working directory) is the opt-in: a repo that carries one *offers* feeds to the session — every entry must declare `optional: true`, and a mandatory entry there fails the load naming the file. Nothing runs until the model calls `feeds_subscribe`; that visible call is the opt-in, not ambient process spawns.

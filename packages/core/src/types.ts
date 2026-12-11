@@ -46,6 +46,7 @@ export interface ScopeField {
 export interface RawFeedManifest {
   version?: unknown
   feeds?: unknown
+  commands?: unknown
   [key: string]: unknown
 }
 

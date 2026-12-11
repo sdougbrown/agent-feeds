@@ -1,5 +1,5 @@
-import { existsSync } from 'node:fs'
-import { promises as fs } from 'node:fs'
+import { existsSync, promises as fs } from 'node:fs'
+import { spawn } from 'node:child_process'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -95,6 +95,10 @@ export interface LoadManifestsOptions {
    * always-on processes on every session in the tree.
    */
   projectPaths?: string[]
+  /** Working directory for manifest-source commands. Defaults to process.cwd(). */
+  cwd?: string
+  /** Budget for each manifest-source command. */
+  commandTimeoutMs?: number
 }
 
 /**
@@ -118,30 +122,118 @@ export async function loadManifests(
   const unique = [...new Set(files)].sort()
 
   const byName = new Map<string, FeedEntry>()
+  const addEntry = (entry: FeedEntry, source: string, projectScope: boolean): void => {
+    const existing = byName.get(entry.name)
+    if (existing) {
+      throw new ManifestError(
+        `feed "${entry.name}" is defined by both ${existing.source} and ${source}`,
+        source,
+      )
+    }
+    if (projectScope && !entry.optional) {
+      throw new ManifestError(
+        `feed "${entry.name}" is mandatory, but project-scope feeds must declare "optional": true — always-on feeds load only from the user config directory or AGENT_FEEDS_PATH`,
+        source,
+      )
+    }
+    byName.set(entry.name, entry)
+  }
+
   for (const file of unique) {
-    const entries = parseManifest(await fs.readFile(file, 'utf8'), file)
-    for (const entry of entries) {
-      const existing = byName.get(entry.name)
-      if (existing) {
+    const { entries, commands } = parseManifestEnvelope(
+      await fs.readFile(file, 'utf8'),
+      file,
+    )
+    const projectScope = inProjectScope(file)
+    for (const entry of entries) addEntry(entry, file, projectScope)
+
+    if (commands.length > 0) {
+      if (projectScope) {
         throw new ManifestError(
-          `feed "${entry.name}" is defined by both ${existing.source} and ${file}`,
+          `"commands" is not allowed in project-scope manifests (.agents/feeds/) — a committed manifest that runs code executes for everyone who clones the repo; declare commands in user-scope manifests only`,
           file,
         )
       }
-      if (inProjectScope(file) && !entry.optional) {
-        throw new ManifestError(
-          `feed "${entry.name}" is mandatory, but project-scope feeds must declare "optional": true — always-on feeds load only from the user config directory or AGENT_FEEDS_PATH`,
-          file,
-        )
+      for (const command of commands) {
+        const source = `command: ${JSON.stringify(command)}`
+        const output = await runManifestCommand(command, {
+          cwd: options.cwd,
+          timeoutMs: options.commandTimeoutMs ?? COMMAND_TIMEOUT_MS,
+        })
+        // Command output is checked exactly as a file's, but it cannot itself
+        // declare commands: one level, like poo.
+        const produced = parseManifestEnvelope(output, source, { allowCommands: false })
+        for (const entry of produced.entries) addEntry(entry, source, false)
       }
-      byName.set(entry.name, entry)
     }
   }
   return [...byName.values()]
 }
 
-/** Parse and validate one manifest file's text. */
+const COMMAND_TIMEOUT_MS = 30_000
+
+/**
+ * Run one manifest-source command: bare argv, host environment inherited,
+ * stdin not connected, stdout is a manifest, non-zero exit names the command
+ * with its stderr.
+ */
+async function runManifestCommand(
+  command: string[],
+  options: { cwd?: string; timeoutMs: number },
+): Promise<string> {
+  const source = `command: ${JSON.stringify(command)}`
+  const child = spawn(command[0]!, command.slice(1), {
+    cwd: options.cwd,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+
+  const stdoutChunks: Buffer[] = []
+  const stderrChunks: Buffer[] = []
+  child.stdout!.on('data', (chunk: Buffer) => stdoutChunks.push(chunk))
+  child.stderr!.on('data', (chunk: Buffer) => stderrChunks.push(chunk))
+
+  const failure = await new Promise<Error | null>((resolve) => {
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL')
+      resolve(new ManifestError(`${source} timed out after ${options.timeoutMs}ms`))
+    }, options.timeoutMs)
+    child.on('error', (error) => {
+      clearTimeout(timer)
+      resolve(new ManifestError(`${source} failed to run: ${error.message}`))
+    })
+    child.on('close', (code) => {
+      clearTimeout(timer)
+      if (code !== 0) {
+        const stderr = Buffer.concat(stderrChunks).toString('utf8').trim()
+        resolve(
+          new ManifestError(
+            `${source} exited ${code ?? 'abnormal'}${stderr ? `: ${stderr.slice(0, 2000)}` : ''}`,
+          ),
+        )
+        return
+      }
+      resolve(null)
+    })
+  })
+  if (failure) throw failure
+  return Buffer.concat(stdoutChunks).toString('utf8')
+}
+
+/** Parse and validate one manifest file's text into its feed entries. */
 export function parseManifest(text: string, source: string): FeedEntry[] {
+  return parseManifestEnvelope(text, source).entries
+}
+
+/**
+ * Parse and validate one manifest's text: the `version` envelope, the feed
+ * entries, and optional command sources. `allowCommands: false` is used for
+ * command output, which may not itself declare commands (one level, like poo).
+ */
+export function parseManifestEnvelope(
+  text: string,
+  source: string,
+  options: { allowCommands?: boolean } = {},
+): { entries: FeedEntry[]; commands: string[][] } {
   let parsed: unknown
   try {
     parsed = JSON.parse(text)
@@ -158,10 +250,11 @@ export function parseManifest(text: string, source: string): FeedEntry[] {
   if (typeof root.feeds !== 'object' || root.feeds === null || Array.isArray(root.feeds)) {
     throw new ManifestError('"feeds" must be an object', source)
   }
-  const allowed = new Set(['version', 'feeds'])
+  const allowed = new Set(['version', 'feeds', 'commands'])
   for (const key of Object.keys(root)) {
     if (!allowed.has(key)) throw new ManifestError(`unknown field "${key}"`, source)
   }
+  const commands = validateCommands(root.commands, source)
 
   const entries: FeedEntry[] = []
   for (const [name, raw] of Object.entries(root.feeds as Record<string, RawFeedEntry>)) {
@@ -173,7 +266,26 @@ export function parseManifest(text: string, source: string): FeedEntry[] {
     }
     entries.push(validateEntry(name, raw, source))
   }
-  return entries
+  return { entries, commands }
+}
+
+const COMMAND_ARGV_PATTERN = (parts: unknown): parts is string[] =>
+  Array.isArray(parts) && parts.length > 0 && parts.every((part) => typeof part === 'string' && part !== '')
+
+function validateCommands(commands: unknown, source: string): string[][] {
+  if (commands === undefined) return []
+  if (!Array.isArray(commands)) {
+    throw new ManifestError('"commands" must be an array of argv arrays', source)
+  }
+  return commands.map((argv, index) => {
+    if (!COMMAND_ARGV_PATTERN(argv)) {
+      throw new ManifestError(
+        `"commands"[${index}] must be a non-empty array of non-empty strings`,
+        source,
+      )
+    }
+    return argv as string[]
+  })
 }
 
 function validateEntry(name: string, raw: RawFeedEntry, source: string): FeedEntry {
