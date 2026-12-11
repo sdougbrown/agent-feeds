@@ -9,3 +9,4 @@ them in the same change that moves behavior.
 - [mcp-delivery.md](mcp-delivery.md) — the MCP tools: status, check, subscribe, unsubscribe
 - [hook-injection.md](hook-injection.md) — Claude Code hook-injected feed context
 - [in-process-adapters.md](in-process-adapters.md) — OpenCode and Pi in-process delivery
+- [marketplace-install.md](marketplace-install.md) — the real Claude Code plugin install from GitHub + npm

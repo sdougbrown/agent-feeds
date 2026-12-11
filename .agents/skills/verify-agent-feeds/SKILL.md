@@ -196,6 +196,7 @@ matching `git diff --name-only <base>...HEAD` against the feature map's globs:
 | MCP delivery & subscriptions | `features/mcp-delivery.md` |
 | Hook-injected context (Claude) | `features/hook-injection.md` |
 | In-process adapters (OpenCode, Pi) | `features/in-process-adapters.md` |
+| Marketplace install (Claude Code) | `features/marketplace-install.md` |
 
 A proof passes when the doctor is green, each selected feature's drive reaches its
 observable end state (the model reporting real events), and the evidence survives
