@@ -72,8 +72,8 @@ interface FeedInstance {
   warnedDeciderFailure: boolean
   /** True while a command filter is evaluating a record. */
   filtering: boolean
-  /** Exit reason observed while `filtering`, deferred to handleRecord. */
-  deferredExit: string | null
+  /** Exit observed while `filtering`, deferred to handleRecord. */
+  deferredExit: { reason: string; clean: boolean } | null
   /** True once failAttempt has taken ownership of this attempt's shutdown. */
   failing: boolean
 }
@@ -432,7 +432,7 @@ export class FeedRunner {
       if (instance.filtering) {
         // A command filter is mid-flight; it owns the restart decision for
         // this attempt, so defer the exit to it.
-        instance.deferredExit = reason
+        instance.deferredExit = { reason, clean: code === 0 }
         return
       }
       if (instance.failing) {
@@ -441,7 +441,7 @@ export class FeedRunner {
         instance.failing = false
         return
       }
-      this.scheduleRestart(instance, reason)
+      this.scheduleRestart(instance, reason, code === 0)
     })
   }
 
@@ -478,7 +478,7 @@ export class FeedRunner {
         const deferred = instance.deferredExit
         instance.deferredExit = null
         if (deferred !== null && !instance.stopped) {
-          this.scheduleRestart(instance, deferred)
+          this.scheduleRestart(instance, deferred.reason, deferred.clean)
         }
       }
     } else if (filter?.question) {
@@ -568,27 +568,44 @@ export class FeedRunner {
       instance.child.kill('SIGTERM')
       instance.child = null
     }
-    this.scheduleRestart(instance, message)
+    this.scheduleRestart(instance, message, false)
   }
 
-  private scheduleRestart(instance: FeedInstance, reason: string): void {
+  /**
+   * End one attempt and decide what follows, mirroring poo's outcome split:
+   * a clean exit (code 0) is `exited`, anything else is `failed`. With
+   * `restart: true` both restart with backoff. Without it, a clean exit
+   * leaves the feed `stopped` with no error, and only a failure leaves it
+   * `faulted` carrying its error — a feed that finished its work is not a
+   * fault.
+   */
+  private scheduleRestart(instance: FeedInstance, reason: string, clean: boolean): void {
     if (instance.stopped) return
-    instance.lastError = reason
+    if (clean) {
+      instance.lastError = undefined
+    } else {
+      instance.lastError = reason
+    }
     if (!instance.entry.restart) {
-      instance.state = 'faulted'
-      this.log('error', `feed failed; restart not enabled`, {
-        feed: instance.id,
-        error: reason,
-      })
+      if (clean) {
+        instance.state = 'stopped'
+        this.log('info', `feed exited cleanly`, { feed: instance.id })
+      } else {
+        instance.state = 'faulted'
+        this.log('error', `feed failed; restart not enabled`, {
+          feed: instance.id,
+          error: reason,
+        })
+      }
       return
     }
     const uptime = Date.now() - instance.startedAt
     if (uptime >= RESTART_BACKOFF_RESET_MS) instance.backoffMs = RESTART_BACKOFF_START_MS
     instance.state = 'restarting'
     instance.restarts += 1
-    this.log('warn', `feed attempt failed; restarting`, {
+    this.log('warn', `feed attempt ended; restarting`, {
       feed: instance.id,
-      error: reason,
+      error: clean ? undefined : reason,
       backoffMs: instance.backoffMs,
     })
     const backoff = instance.backoffMs

@@ -91,6 +91,18 @@ describe('FeedRunner', () => {
     expect(rows['with-restart']!.restarts).toBeGreaterThan(0)
   })
 
+  it('marks a clean exit stopped without an error, poo-style', async () => {
+    // The emitter prints once and exits 0: a one-shot feed that completed.
+    const runner = new FeedRunner([entry({ name: 'one-shot' })])
+    runners.push(runner)
+    runner.start()
+    await until(() => runner.pending > 0)
+    await until(() => runner.status()[0]!.state === 'stopped')
+    const row = runner.status()[0]!
+    expect(row.state).toBe('stopped')
+    expect(row.lastError).toBeUndefined()
+  })
+
   it('drops the oldest event past max_pending, warning once per episode', async () => {
     const burst = path.join(tmp, 'burst.mjs')
     await fsp.writeFile(burst, 'for (let i = 0; i < 10; i++) console.log(JSON.stringify({ text: String(i) }))')
