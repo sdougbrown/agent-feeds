@@ -1,7 +1,7 @@
 {
   "name": "agent-feeds",
   "displayName": "Agent Feeds",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Subscribe your Antigravity session to external event sources: manifest-driven feeds with a push sidecar and on-demand polling.",
   "author": {
     "name": "Doug Brown",

@@ -1,6 +1,6 @@
 {
   "name": "@dougbots/agent-feeds-opencode",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "type": "module",
   "description": "OpenCode plugin that runs agent-feeds and exposes feeds_status / feeds_check tools.",
   "repository": {
