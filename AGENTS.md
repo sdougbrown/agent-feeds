@@ -30,6 +30,11 @@ Read `docs/architecture.md` first; `docs/manifests.md` is the schema contract; `
 - `bun run build` — tsdown, all packages
 - `bun run typecheck`
 
+## Verification
+
+App verification: run `.agents/skills/verify-agent-feeds/SKILL.md` before claiming
+user-facing work is done — drives real harness sessions per the feature map.
+
 ## Before shipping an adapter
 
 `docs/adapters.md` lists the live-drive each adapter still owes. Do not mark an adapter working until its harness has actually delivered an event end to end.
