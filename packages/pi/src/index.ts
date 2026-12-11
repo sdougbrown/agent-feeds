@@ -136,14 +136,17 @@ export default function agentFeedsExtension(pi: any) {
         onEvent: (feedEvent) => {
           // Push delivery, avenor's shape: Pi's sendUserMessage needs
           // { deliverAs } when the agent is busy — steer injects into the
-          // current turn, followUp queues for the next. A refused send
-          // leaves the event queued for feeds_check instead.
+          // current turn, followUp queues for the next. A successful send
+          // claims delivery (the event won't resurface in feeds_check); a
+          // refused send leaves it queued for feeds_check instead.
           try {
             pi.sendUserMessage(renderFeedElement(feedEvent), {
               deliverAs: feedEvent.delivery ?? 'followUp',
             })
+            return true
           } catch {
             pi.notify(`agent-feeds: event queued from ${feedEvent.feed}`, 'info')
+            return false
           }
         },
       })

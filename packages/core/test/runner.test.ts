@@ -160,6 +160,22 @@ describe('FeedRunner', () => {
     expect(runner.pending).toBe(1)
   }, 30_000)
 
+  it('an onEvent handler that claims delivery consumes the event (no poll duplication)', async () => {
+    const pushed: FeedEvent[] = []
+    const runner = new FeedRunner([entry({ name: 'consumed' })], {
+      onEvent: (event) => {
+        pushed.push(event)
+        return true
+      },
+    })
+    runners.push(runner)
+    runner.start()
+    await until(() => pushed.length > 0, 15_000)
+    expect(runner.pending).toBe(0)
+    expect(runner.drain()).toEqual([])
+    expect(pushed).toHaveLength(1)
+  }, 30_000)
+
   it('applies a command filter, fanning out and dropping', async () => {
     const fanout = path.join(tmp, 'fanout.mjs')
     await fsp.writeFile(

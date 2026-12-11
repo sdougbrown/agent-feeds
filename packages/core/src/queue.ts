@@ -33,6 +33,11 @@ export class BoundedQueue<T> {
     return this.items.at(-1)
   }
 
+  /** Remove and return the most recent item (a push consumer claiming delivery). */
+  removeLast(): T | undefined {
+    return this.items.pop()
+  }
+
   clear(): void {
     this.items = []
   }

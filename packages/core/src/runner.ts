@@ -37,8 +37,10 @@ export interface FeedRunnerOptions {
    * A question filter with no decider also fails open, warning once.
    */
   decider?: QuestionDecider
-  /** Push hook for adapters that deliver immediately (pi, opencode). */
-  onEvent?: (event: FeedEvent) => void
+  /** Push hook for adapters that deliver immediately (pi, opencode). Returning
+   * `true` claims delivery — the event is consumed and removed from the poll
+   * queue (poo's once-delivered semantics); returning void leaves it queued. */
+  onEvent?: (event: FeedEvent) => boolean | void
   logger?: RunnerLogger
 }
 
@@ -68,6 +70,7 @@ interface FeedInstance {
   /** Warn-once flags and drop counter for the queue-overflow episode. */
   warnedOverflow: boolean
   droppedCount: number
+  deliveredCount: number
   /** Warn-once flag for decider-call failures. */
   warnedDeciderFailure: boolean
   /** True while a command filter is evaluating a record. */
@@ -135,6 +138,7 @@ export class FeedRunner {
       warnedNoDecider: false,
       warnedOverflow: false,
       droppedCount: 0,
+      deliveredCount: 0,
       warnedDeciderFailure: false,
       filtering: false,
       deferredExit: null,
@@ -537,9 +541,14 @@ export class FeedRunner {
         continue
       }
       queued += 1
-      // The event stays queued for poll-based adapters; push-capable adapters
-      // (pi, opencode) also receive it through the hook for immediate delivery.
-      this.options.onEvent?.(instance.queue.peekLast()!)
+      // Push-capable adapters claim delivery by returning true: the event is
+      // consumed (poo's once-delivered semantics) and won't resurface in
+      // feeds_check. Returning void leaves it queued for poll delivery.
+      const handled = this.options.onEvent?.(instance.queue.peekLast()!)
+      if (handled === true) {
+        instance.queue.removeLast()
+        instance.deliveredCount += 1
+      }
     }
     if (instance.once && queued > 0) {
       // The end condition has been met: the instance stops itself, but the
