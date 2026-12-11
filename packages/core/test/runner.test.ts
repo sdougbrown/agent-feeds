@@ -25,6 +25,7 @@ function entry(overrides: Partial<FeedEntry> & { name: string }): FeedEntry {
     restart: false,
     onIdle: 'wake',
     maxPending: 16,
+    optional: false,
     source: 'test',
     ...overrides,
   }

@@ -39,9 +39,9 @@ describe('parseManifest', () => {
   it('rejects unknown entry fields', () => {
     const bad = JSON.stringify({
       version: 1,
-      feeds: { a: { command: ['x'], optional: true } },
+      feeds: { a: { command: ['x'], every: true } },
     })
-    expect(() => parseManifest(bad, 'f.json')).toThrow(/unknown field "optional"/)
+    expect(() => parseManifest(bad, 'f.json')).toThrow(/unknown field "every"/)
   })
 
   it('rejects bad feed names', () => {
@@ -101,6 +101,70 @@ describe('parseManifest', () => {
       expect((error as ManifestError).source).toBe('feeds.json')
       expect((error as Error).message).toContain('feeds.json')
     }
+  })
+
+  it('accepts an optional feed with scope', () => {
+    const bad = JSON.stringify({
+      version: 1,
+      feeds: {
+        'git-feedback': {
+          command: ['watcher'],
+          optional: true,
+          scope: {
+            url: { type: 'string', pattern: '^https://github\\.com/.+/pull/[0-9]+$' },
+          },
+          env: { URL: 'scope:url' },
+        },
+      },
+    })
+    const entries = parseManifest(bad, 'f.json')
+    expect(entries[0]!.optional).toBe(true)
+    expect(entries[0]!.scope!.url!.pattern).toContain('github')
+    expect(entries[0]!.env.URL).toBe('scope:url')
+  })
+
+  it('rejects scope on a non-optional feed', () => {
+    const bad = JSON.stringify({
+      version: 1,
+      feeds: { a: { command: ['x'], scope: { url: { type: 'string' } } } },
+    })
+    expect(() => parseManifest(bad, 'f.json')).toThrow(/only allowed on optional/)
+  })
+
+  it('rejects malformed scope fields', () => {
+    const cases: unknown[] = [
+      { 'Bad Field': { type: 'string' } },
+      { url: { type: 'number' } },
+      { url: {} },
+      { url: { type: 'string', pattern: '[' } },
+      { url: { type: 'string', extra: true } },
+    ]
+    for (const scope of cases) {
+      const bad = JSON.stringify({
+        version: 1,
+        feeds: { a: { command: ['x'], optional: true, scope } },
+      })
+      expect(() => parseManifest(bad, 'f.json')).toThrow(ManifestError)
+    }
+  })
+
+  it('rejects scope env references that are undeclared or on always-on feeds', () => {
+    const undeclared = JSON.stringify({
+      version: 1,
+      feeds: { a: { command: ['x'], optional: true, env: { U: 'scope:url' } } },
+    })
+    expect(() => parseManifest(undeclared, 'f.json')).toThrow(/undeclared scope field/)
+
+    const alwaysOn = JSON.stringify({
+      version: 1,
+      feeds: { a: { command: ['x'], env: { U: 'scope:url' } } },
+    })
+    expect(() => parseManifest(alwaysOn, 'f.json')).toThrow(/not optional/)
+  })
+
+  it('rejects non-boolean optional', () => {
+    const bad = JSON.stringify({ version: 1, feeds: { a: { command: ['x'], optional: 'yes' } } })
+    expect(() => parseManifest(bad, 'f.json')).toThrow(/"optional"/)
   })
 })
 

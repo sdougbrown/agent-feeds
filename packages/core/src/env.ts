@@ -15,6 +15,7 @@ export class EnvResolutionError extends Error {
  * - `env:NAME` requires NAME in the scrubbed host environment
  * - `env?:NAME` is omitted when NAME is absent from the host environment
  * - `session:id` resolves to the session's native ID
+ * - `scope:NAME` resolves to the subscription's scope value for NAME
  *
  * Unresolved required references throw before the feed command starts.
  */
@@ -32,6 +33,17 @@ export function resolveEnv(
         )
       }
       resolved[key] = context.sessionId
+      continue
+    }
+    if (value.startsWith('scope:')) {
+      const field = value.slice('scope:'.length)
+      const scopeValue = context.scope?.[field]
+      if (scopeValue === undefined) {
+        throw new EnvResolutionError(
+          `feed "${entryName}": env "${key}" references scope:${field} but no scope value is bound`,
+        )
+      }
+      resolved[key] = scopeValue
       continue
     }
     const optional = value.startsWith('env?:')

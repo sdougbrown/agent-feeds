@@ -44,7 +44,7 @@ Harnesses whose hooks cannot inject context (Codex) write drained events to a sp
 
 ## What v1 does not have (yet)
 
-- `optional` feeds and scoped subscriptions (`subscribe_feed`) — poo has them; the per-harness subscribe semantics need design.
+- Durable restore of subscriptions across restarts (subscriptions are process-lifetime).
 - Timer feeds, state/view feeds, MCP resource feeds, image payloads.
 - YAML/TOML manifests (JSON only).
 - A decision-model-backed question filter in the MCP server (the decider hook exists in core; the MCP server passes it through unfiltered).

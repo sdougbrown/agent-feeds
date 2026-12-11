@@ -31,7 +31,15 @@ export interface RawFeedEntry {
   on_idle?: unknown
   max_pending?: unknown
   filter?: unknown
+  optional?: unknown
+  scope?: unknown
   [key: string]: unknown
+}
+
+/** One declared scope field: a string with an optional regex pattern. */
+export interface ScopeField {
+  type: 'string'
+  pattern?: string
 }
 
 /** A feed manifest file's top-level envelope. */
@@ -51,6 +59,10 @@ export interface FeedEntry {
   onIdle: OnIdle
   maxPending: number
   filter?: FilterSpec
+  /** When true, the feed starts only via a subscribe call. */
+  optional: boolean
+  /** Declared scope schema; present only on optional feeds. */
+  scope?: Record<string, ScopeField>
   /** File (or `command:` source) the entry was loaded from. */
   source: string
 }
@@ -77,6 +89,8 @@ export type FeedState =
 
 export interface FeedStatusRow {
   name: string
+  /** Instance ID: the feed name for manifest feeds, `feed:<name>[...]` for subscribed instances. */
+  id?: string
   description: string
   state: FeedState
   lastError?: string
@@ -85,11 +99,13 @@ export interface FeedStatusRow {
   restarts: number
 }
 
-/** One resolved env-var form: literal, `env:NAME`, `env?:NAME`, `session:id`. */
+/** One resolved env-var form: literal, `env:NAME`, `env?:NAME`, `session:id`, `scope:NAME`. */
 export interface EnvResolutionContext {
   sessionId?: string
   /** Scrubbed host environment `env:` references resolve against. */
   hostEnv: Record<string, string | undefined>
+  /** Subscription scope values `scope:NAME` references resolve against. */
+  scope?: Record<string, string>
 }
 
 export type QuestionDecider = (

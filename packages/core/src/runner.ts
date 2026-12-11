@@ -19,6 +19,9 @@ const RESTART_BACKOFF_CAP_MS = 60_000
 const RESTART_BACKOFF_RESET_MS = 60_000
 const STDERR_CAP_BYTES = 64 * 1024
 
+/** Maximum concurrently active subscribed instances (poo's cap). */
+export const MAX_SUBSCRIBED_INSTANCES = 8
+
 const defaultLogger: RunnerLogger = () => {}
 
 export interface FeedRunnerOptions {
@@ -39,8 +42,19 @@ export interface FeedRunnerOptions {
   logger?: RunnerLogger
 }
 
+export interface SubscribeOptions {
+  /** Stop the instance after its first delivered input. */
+  once?: boolean
+}
+
 interface FeedInstance {
+  id: string
   entry: FeedEntry
+  /** Bound scope values for subscribed instances. */
+  scope?: Record<string, string>
+  once: boolean
+  /** True when the instance came from a non-optional manifest entry. */
+  fromManifest: boolean
   state: FeedState
   child: ChildProcess | null
   lastError?: string
@@ -60,8 +74,15 @@ interface FeedInstance {
 }
 
 /**
- * Runs every feed in a manifest set: spawns each command, parses its stdout
- * protocol, applies filters, and queues the events adapters deliver.
+ * Runs every feed in a manifest set plus subscribed optional instances:
+ * spawns each command, parses its stdout protocol, applies filters, and
+ * queues the events adapters deliver.
+ *
+ * Always-on manifest feeds start with `start()`. Optional feeds start only
+ * via `subscribe(name, scope)` and are identified as
+ * `feed:<name>[field=value;once]`. A subscribed instance with `once` stops
+ * itself after its first delivered input; `unsubscribe` stops it while
+ * leaving already-queued events in place.
  *
  * Restart policy: with `restart: true`, a dead or failed attempt restarts
  * after exponential backoff (1s doubling to 60s); an attempt that stays up
@@ -69,6 +90,7 @@ interface FeedInstance {
  * regardless of `restart`.
  */
 export class FeedRunner {
+  private readonly declared = new Map<string, FeedEntry>()
   private readonly instances = new Map<string, FeedInstance>()
   private readonly options: FeedRunnerOptions
   private readonly log: RunnerLogger
@@ -79,30 +101,47 @@ export class FeedRunner {
     this.log = options.logger ?? defaultLogger
     this.hostEnv = options.hostEnv ?? process.env
     for (const entry of entries) {
-      this.instances.set(entry.name, {
-        entry,
-        state: 'stopped',
-        child: null,
-        restarts: 0,
-        backoffMs: RESTART_BACKOFF_START_MS,
-        startedAt: 0,
-        restartTimer: null,
-        stopped: true,
-        queue: new BoundedQueue(entry.maxPending),
-        warnedNoDecider: false,
-        filtering: false,
-        deferredExit: null,
-        failing: false,
-      })
+      this.declared.set(entry.name, entry)
+      if (!entry.optional) {
+        this.instances.set(entry.name, this.newInstance(entry, entry.name, { fromManifest: true }))
+      }
     }
   }
 
-  /** Start every feed command. Already-running feeds are left alone. */
-  start(): void {
-    for (const instance of this.instances.values()) this.startOne(instance)
+  private newInstance(
+    entry: FeedEntry,
+    id: string,
+    extra: { scope?: Record<string, string>; once?: boolean; fromManifest: boolean },
+  ): FeedInstance {
+    return {
+      id,
+      entry,
+      scope: extra.scope,
+      once: extra.once === true,
+      fromManifest: extra.fromManifest,
+      state: 'stopped',
+      child: null,
+      restarts: 0,
+      backoffMs: RESTART_BACKOFF_START_MS,
+      startedAt: 0,
+      restartTimer: null,
+      stopped: true,
+      queue: new BoundedQueue(entry.maxPending),
+      warnedNoDecider: false,
+      filtering: false,
+      deferredExit: null,
+      failing: false,
+    }
   }
 
-  /** Stop every feed, cancel pending restarts, and clear queues. */
+  /** Start every always-on manifest feed. Subscribed instances are untouched. */
+  start(): void {
+    for (const instance of this.instances.values()) {
+      if (instance.fromManifest) this.startOne(instance)
+    }
+  }
+
+  /** Stop every instance, cancel pending restarts, and clear queues. */
   stop(): void {
     for (const instance of this.instances.values()) {
       instance.stopped = true
@@ -119,9 +158,77 @@ export class FeedRunner {
     }
   }
 
+  /**
+   * Subscribe to an optional feed, starting an instance for it.
+   *
+   * Scope values are validated against the manifest schema: missing fields,
+   * unknown fields, and pattern mismatches throw. Subscribing to the same
+   * feed, scope, and end condition reaches the existing instance (starting
+   * it again if it was stopped or suspended). At most
+   * MAX_SUBSCRIBED_INSTANCES instances run at once.
+   *
+   * Returns the instance ID (`feed:<name>` or `feed:<name>[...]`).
+   */
+  subscribe(name: string, scope?: Record<string, string>, options: SubscribeOptions = {}): string {
+    const entry = this.declared.get(name)
+    if (!entry) throw new Error(`unknown feed "${name}"`)
+    if (!entry.optional) {
+      throw new Error(`feed "${name}" is always-on; it cannot be subscribed to`)
+    }
+
+    const boundScope = this.validateScope(entry, scope)
+    const once = options.once === true
+    const id = instanceId(name, boundScope, once)
+
+    const existing = this.instances.get(id)
+    if (existing) {
+      // Idempotent: reach the existing instance, restarting it if it ended.
+      if (existing.state === 'stopped' || existing.state === 'suspended' || existing.state === 'faulted') {
+        this.startOne(existing)
+      }
+      return id
+    }
+
+    const active = [...this.instances.values()].filter(
+      (i) => !i.fromManifest && (i.state === 'starting' || i.state === 'running' || i.state === 'restarting' || i.state === 'suspended'),
+    )
+    if (active.length >= MAX_SUBSCRIBED_INSTANCES) {
+      throw new Error(
+        `instance cap reached (${MAX_SUBSCRIBED_INSTANCES}); unsubscribe one before subscribing another`,
+      )
+    }
+
+    const instance = this.newInstance(entry, id, { scope: boundScope, once, fromManifest: false })
+    this.instances.set(id, instance)
+    this.startOne(instance)
+    return id
+  }
+
+  /**
+   * Stop an instance by ID. Already-queued events are not withdrawn.
+   * Throws for an unknown ID.
+   */
+  unsubscribe(id: string): void {
+    const instance = this.instances.get(id)
+    if (!instance) throw new Error(`unknown feed instance "${id}"`)
+    this.unsubscribeInternal(instance)
+  }
+
+  /** Which optional feeds can be subscribed to, with their scope schemas. */
+  subscribable(): Array<{ name: string; description: string; scope?: Record<string, { type: 'string'; pattern?: string }> }> {
+    return [...this.declared.values()]
+      .filter((entry) => entry.optional)
+      .map((entry) => ({
+        name: entry.name,
+        description: entry.description,
+        scope: entry.scope,
+      }))
+  }
+
   status(): FeedStatusRow[] {
-    return [...this.instances.values()].map((instance) => ({
+    const rows: FeedStatusRow[] = [...this.instances.values()].map((instance) => ({
       name: instance.entry.name,
+      id: instance.fromManifest ? undefined : instance.id,
       description: instance.entry.description,
       state: instance.state,
       lastError: instance.lastError,
@@ -129,24 +236,89 @@ export class FeedRunner {
       queued: instance.queue.size,
       restarts: instance.restarts,
     }))
+    // Declared-but-unsubscribed optional feeds show as stopped so the model
+    // can discover what it may subscribe to.
+    for (const entry of this.declared.values()) {
+      if (!entry.optional) continue
+      const declaredId = `feed:${entry.name}`
+      if (![...this.instances.values()].some((i) => i.entry.name === entry.name)) {
+        rows.push({
+          name: entry.name,
+          id: declaredId,
+          description: entry.description,
+          state: 'stopped',
+          queued: 0,
+          restarts: 0,
+        })
+      }
+    }
+    return rows
   }
 
-  /** Drain every queued event (all feeds). */
+  /** Drain every queued event (all instances). */
   drain(): FeedEvent[] {
     const out: FeedEvent[] = []
     for (const instance of this.instances.values()) out.push(...instance.queue.drainAll())
     return out
   }
 
-  /** Drain one feed's queued events; returns [] for an unknown feed. */
+  /**
+   * Drain every queued event for one feed — the manifest feed's own instance
+   * and all subscribed instances of it. Accepts a feed name or an instance ID.
+   */
   drainFeed(name: string): FeedEvent[] {
-    return this.instances.get(name)?.queue.drainAll() ?? []
+    const out: FeedEvent[] = []
+    for (const instance of this.instances.values()) {
+      if (instance.entry.name === name || instance.id === name) {
+        out.push(...instance.queue.drainAll())
+      }
+    }
+    return out
   }
 
   get pending(): number {
     let total = 0
     for (const instance of this.instances.values()) total += instance.queue.size
     return total
+  }
+
+  private validateScope(
+    entry: FeedEntry,
+    scope: Record<string, string> | undefined,
+  ): Record<string, string> | undefined {
+    const declared = entry.scope ?? {}
+    const supplied = scope ?? {}
+    const bound: Record<string, string> = {}
+    for (const field of Object.keys(declared)) {
+      const value = supplied[field]
+      if (value === undefined) {
+        throw new Error(`feed "${entry.name}": missing scope field "${field}"`)
+      }
+      const pattern = declared[field]!.pattern
+      if (pattern !== undefined && !new RegExp(pattern).test(value)) {
+        throw new Error(
+          `feed "${entry.name}": scope field "${field}" does not match the declared pattern`,
+        )
+      }
+      bound[field] = value
+    }
+    for (const field of Object.keys(supplied)) {
+      if (!(field in declared)) {
+        throw new Error(`feed "${entry.name}": unknown scope field "${field}"`)
+      }
+    }
+    return Object.keys(bound).length > 0 ? bound : undefined
+  }
+
+  private resolveEnvFor(instance: FeedInstance): Record<string, string> {
+    return {
+      ...benignEnv(this.hostEnv),
+      ...resolveEnv(instance.entry.name, instance.entry.env, {
+        sessionId: this.options.sessionId,
+        hostEnv: this.hostEnv,
+        scope: instance.scope,
+      }),
+    }
   }
 
   private startOne(instance: FeedInstance): void {
@@ -156,17 +328,11 @@ export class FeedRunner {
 
     let env: Record<string, string>
     try {
-      env = {
-        ...benignEnv(this.hostEnv),
-        ...resolveEnv(instance.entry.name, instance.entry.env, {
-          sessionId: this.options.sessionId,
-          hostEnv: this.hostEnv,
-        }),
-      }
+      env = this.resolveEnvFor(instance)
     } catch (error) {
       instance.state = 'faulted'
       instance.lastError = (error as Error).message
-      this.log('error', instance.lastError, { feed: instance.entry.name })
+      this.log('error', instance.lastError, { feed: instance.id })
       return
     }
 
@@ -181,7 +347,7 @@ export class FeedRunner {
     } catch (error) {
       instance.state = 'faulted'
       instance.lastError = `spawn failed: ${(error as Error).message}`
-      this.log('error', instance.lastError, { feed: instance.entry.name })
+      this.log('error', instance.lastError, { feed: instance.id })
       return
     }
 
@@ -190,10 +356,7 @@ export class FeedRunner {
     instance.startedAt = Date.now()
     instance.lastError = undefined
     instance.failing = false
-    this.log('info', `feed started`, {
-      feed: instance.entry.name,
-      pid: child.pid,
-    })
+    this.log('info', `feed started`, { feed: instance.id, pid: child.pid })
 
     const stderrChunks: Buffer[] = []
     child.stderr!.on('data', (chunk: Buffer) => {
@@ -266,13 +429,7 @@ export class FeedRunner {
       try {
         records = await runCommandFilter(filter.command, record, {
           cwd: this.options.cwd,
-          env: {
-            ...benignEnv(this.hostEnv),
-            ...resolveEnv(instance.entry.name, instance.entry.env, {
-              sessionId: this.options.sessionId,
-              hostEnv: this.hostEnv,
-            }),
-          },
+          env: this.resolveEnvFor(instance),
         })
       } catch (error) {
         if (error instanceof Error && error.name === 'FilterError') {
@@ -285,7 +442,7 @@ export class FeedRunner {
             instance.child.kill('SIGTERM')
           }
           this.log('error', `command filter failed; feed suspended`, {
-            feed: instance.entry.name,
+            feed: instance.id,
             error: error.message,
           })
           return
@@ -304,7 +461,7 @@ export class FeedRunner {
         if (!instance.warnedNoDecider) {
           instance.warnedNoDecider = true
           this.log('warn', 'question filter has no decider configured; passing through', {
-            feed: instance.entry.name,
+            feed: instance.id,
           })
         }
       } else {
@@ -314,20 +471,21 @@ export class FeedRunner {
           record,
         ).catch((error) => {
           this.log('warn', `decider call failed; passing through`, {
-            feed: instance.entry.name,
+            feed: instance.id,
             error: (error as Error).message,
           })
           return null
         })
         if (answer === false) {
           this.log('debug', 'question filter dropped record', {
-            feed: instance.entry.name,
+            feed: instance.id,
           })
           return
         }
       }
     }
 
+    let queued = 0
     for (const filtered of records) {
       const delivered = instance.queue.push({
         ...filtered,
@@ -335,14 +493,35 @@ export class FeedRunner {
       })
       if (!delivered) {
         this.log('warn', 'queue overflow; oldest input dropped', {
-          feed: instance.entry.name,
+          feed: instance.id,
         })
         continue
       }
+      queued += 1
       // The event stays queued for poll-based adapters; push-capable adapters
       // (pi, opencode) also receive it through the hook for immediate delivery.
       this.options.onEvent?.(instance.queue.peekLast()!)
     }
+    if (instance.once && queued > 0) {
+      // The end condition has been met: the instance stops itself, but the
+      // input that met it is still queued and will be delivered.
+      this.log('info', `once end condition met; instance stops`, { feed: instance.id })
+      this.unsubscribeInternal(instance)
+    }
+  }
+
+  private unsubscribeInternal(instance: FeedInstance): void {
+    instance.stopped = true
+    if (instance.restartTimer) {
+      clearTimeout(instance.restartTimer)
+      instance.restartTimer = null
+    }
+    if (instance.child && instance.child.exitCode === null) {
+      instance.child.kill('SIGTERM')
+    }
+    instance.child = null
+    // Queued events are not withdrawn: they drain to the adapter as usual.
+    instance.state = 'stopped'
   }
 
   private failAttempt(instance: FeedInstance, message: string): void {
@@ -361,7 +540,7 @@ export class FeedRunner {
     if (!instance.entry.restart) {
       instance.state = 'faulted'
       this.log('error', `feed failed; restart not enabled`, {
-        feed: instance.entry.name,
+        feed: instance.id,
         error: reason,
       })
       return
@@ -371,7 +550,7 @@ export class FeedRunner {
     instance.state = 'restarting'
     instance.restarts += 1
     this.log('warn', `feed attempt failed; restarting`, {
-      feed: instance.entry.name,
+      feed: instance.id,
       error: reason,
       backoffMs: instance.backoffMs,
     })
@@ -385,11 +564,22 @@ export class FeedRunner {
   }
 }
 
-/** Stable instance key for a scoped optional subscription (future use). */
-export function scopedFeedKey(name: string, scope: Record<string, string>): string {
-  const fields = Object.keys(scope)
-    .sort()
-    .map((field) => `${field}=${encodeURIComponent(scope[field]!)}`)
-    .join('&')
-  return fields ? `${name}[${fields}]` : name
+/**
+ * Instance ID for a subscription, poo-style: `feed:<name>` unscoped,
+ * `feed:<name>[field=value;...]` with fields sorted by name and values
+ * query-escaped, and the `once` end condition spelled inside the brackets.
+ */
+export function instanceId(
+  name: string,
+  scope: Record<string, string> | undefined,
+  once: boolean,
+): string {
+  const parts: string[] = []
+  if (scope) {
+    for (const field of Object.keys(scope).sort()) {
+      parts.push(`${field}=${encodeURIComponent(scope[field]!)}`)
+    }
+  }
+  if (once) parts.push('once')
+  return parts.length > 0 ? `feed:${name}[${parts.join(';')}]` : `feed:${name}`
 }

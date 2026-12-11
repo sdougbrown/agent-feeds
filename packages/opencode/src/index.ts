@@ -40,7 +40,7 @@ export function statusText(): string {
   if (rows.length === 0) return 'No feeds are configured.'
   return rows
     .map((row) => {
-      const bits = [`${row.name}: ${row.state}`]
+      const bits = [`${row.id ?? row.name}: ${row.state}`]
       if (row.description) bits.push(`— ${row.description}`)
       bits.push(`(queued: ${row.queued})`)
       if (row.lastError) bits.push(`last error: ${row.lastError}`)
@@ -93,6 +93,42 @@ export default {
           },
           async execute(args) {
             return { output: formatEvents(args.feed) }
+          },
+        }),
+
+        feeds_subscribe: tool({
+          description:
+            'Subscribe to an optional feed, starting an instance of it. Scope values must match the feed\'s declared scope schema. Returns the instance ID. Pass once=true to stop the instance after its first delivered input.',
+          args: {
+            feed: tool.schema.string().describe('The optional feed to subscribe to (see feeds_status for stopped feeds)'),
+            scope: tool.schema.record(tool.schema.string(), tool.schema.string()).optional().describe("Scope values binding into the feed's env"),
+            once: tool.schema.boolean().optional().describe('Stop the instance after its first delivered input'),
+          },
+          async execute(args) {
+            if (!runner) return { output: 'agent-feeds is not running.' }
+            try {
+              const id = runner.subscribe(args.feed, args.scope, { once: args.once === true })
+              return { output: `Subscribed: ${id}${args.once === true ? ' (stops after its first delivered input)' : ''}` }
+            } catch (error) {
+              return { output: `Refused: ${(error as Error).message}` }
+            }
+          },
+        }),
+
+        feeds_unsubscribe: tool({
+          description:
+            'Stop a feed instance by ID. Already-queued events are still delivered.',
+          args: {
+            id: tool.schema.string().describe('The instance ID returned by feeds_subscribe'),
+          },
+          async execute(args) {
+            if (!runner) return { output: 'agent-feeds is not running.' }
+            try {
+              runner.unsubscribe(args.id)
+              return { output: `Unsubscribed: ${args.id}` }
+            } catch (error) {
+              return { output: `Refused: ${(error as Error).message}` }
+            }
           },
         }),
       },

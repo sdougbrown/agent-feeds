@@ -62,11 +62,60 @@ async function main(): Promise<void> {
   })
 
   server.registerTool(
+    'feeds_subscribe',
+    {
+      title: 'Feeds Subscribe',
+      description:
+        'Subscribe to an optional feed declared in the manifests, starting an instance of it. Scope values must match the feed\'s declared schema. Returns the instance ID. Pass once=true to stop the instance after its first delivered input.',
+      inputSchema: {
+        feed: z.string().describe('The optional feed to subscribe to (see feeds_status for stopped feeds)'),
+        scope: z.record(z.string(), z.string()).optional().describe('Scope values binding into the feed\'s env, matching its declared scope schema'),
+        once: z.boolean().optional().describe('Stop the instance after its first delivered input'),
+      },
+    },
+    async ({ feed, scope, once }) => {
+      try {
+        const id = runner.subscribe(feed, scope, { once: once === true })
+        const suffix = once === true ? ' (stops after its first delivered input)' : ''
+        return { content: [{ type: 'text', text: `Subscribed: ${id}${suffix}` }] }
+      } catch (error) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: (error as Error).message }],
+        }
+      }
+    },
+  )
+
+  server.registerTool(
+    'feeds_unsubscribe',
+    {
+      title: 'Feeds Unsubscribe',
+      description:
+        'Stop a feed instance by ID. Already-queued events are still delivered. Use this to end a subscription when the work it watches is done.',
+      inputSchema: {
+        id: z.string().describe('The instance ID returned by feeds_subscribe'),
+      },
+    },
+    async ({ id }) => {
+      try {
+        runner.unsubscribe(id)
+        return { content: [{ type: 'text', text: `Unsubscribed: ${id}` }] }
+      } catch (error) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: (error as Error).message }],
+        }
+      }
+    },
+  )
+
+  server.registerTool(
     'feeds_status',
     {
       title: 'Feeds Status',
       description:
-        'List the feeds configured for this session: each feed state (running, restarting, suspended, faulted), how many events are queued, and the last error if any.',
+        'List the feeds configured for this session: always-on feeds with their state, subscribed instances with their IDs, and declared optional feeds shown as stopped (these can be subscribed to with feeds_subscribe). Shows queued event counts and last errors.',
       inputSchema: {},
     },
     async () => {
@@ -75,7 +124,8 @@ async function main(): Promise<void> {
         return { content: [{ type: 'text', text: 'No feeds are configured.' }] }
       }
       const lines = rows.map((row) => {
-        const bits = [`${row.name}: ${row.state}`]
+        const label = row.id ?? row.name
+        const bits = [`${label}: ${row.state}`]
         if (row.description) bits.push(`— ${row.description}`)
         bits.push(`(queued: ${row.queued}${row.restarts ? `, restarts: ${row.restarts}` : ''})`)
         if (row.lastError) bits.push(`last error: ${row.lastError}`)

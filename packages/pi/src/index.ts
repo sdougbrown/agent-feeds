@@ -35,7 +35,7 @@ interface FeedsState {
     if (rows.length === 0) return 'No feeds are configured.'
     return rows
       .map((row) => {
-        const bits = [`${row.name}: ${row.state}`]
+        const bits = [`${row.id ?? row.name}: ${row.state}`]
         if (row.description) bits.push(`— ${row.description}`)
         bits.push(`(queued: ${row.queued})`)
         if (row.lastError) bits.push(`last error: ${row.lastError}`)
@@ -58,6 +58,50 @@ interface FeedsState {
       const events = params.feed ? state.runner.drainFeed(params.feed) : state.runner.drain()
       if (events.length === 0) return 'No queued feed events.'
       return formatEvents(events)
+    },
+  })
+
+  pi.registerTool({
+    name: 'feeds_subscribe',
+    description:
+      'Subscribe to an optional feed, starting an instance of it. Scope values must match the feed\'s declared scope schema. Returns the instance ID. Pass once=true to stop the instance after its first delivered input.',
+    parameters: Type.Object({
+      feed: Type.String({ description: 'The optional feed to subscribe to (see feeds_status for stopped feeds)' }),
+      scope: Type.Optional(
+        Type.Record(Type.String(), Type.String(), {
+          description: "Scope values binding into the feed's env",
+        }),
+      ),
+      once: Type.Optional(
+        Type.Boolean({ description: 'Stop the instance after its first delivered input' }),
+      ),
+    }),
+    execute: async (_id: unknown, params: { feed: string; scope?: Record<string, string>; once?: boolean }) => {
+      if (!state.runner) return 'agent-feeds is not running.'
+      try {
+        const instanceId = state.runner.subscribe(params.feed, params.scope, { once: params.once === true })
+        return `Subscribed: ${instanceId}${params.once === true ? ' (stops after its first delivered input)' : ''}`
+      } catch (error) {
+        return `Refused: ${(error as Error).message}`
+      }
+    },
+  })
+
+  pi.registerTool({
+    name: 'feeds_unsubscribe',
+    description:
+      'Stop a feed instance by ID. Already-queued events are still delivered. Use this to end a subscription when the work it watches is done.',
+    parameters: Type.Object({
+      id: Type.String({ description: 'The instance ID returned by feeds_subscribe' }),
+    }),
+    execute: async (_id: unknown, params: { id: string }) => {
+      if (!state.runner) return 'agent-feeds is not running.'
+      try {
+        state.runner.unsubscribe(params.id)
+        return `Unsubscribed: ${params.id}`
+      } catch (error) {
+        return `Refused: ${(error as Error).message}`
+      }
     },
   })
 

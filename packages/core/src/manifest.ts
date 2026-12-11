@@ -2,7 +2,7 @@ import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import type { FeedEntry, FilterSpec, OnIdle, RawFeedEntry } from './types.js'
+import type { FeedEntry, FilterSpec, OnIdle, RawFeedEntry, ScopeField } from './types.js'
 import { FEED_NAME_PATTERN } from './types.js'
 
 export const MANIFEST_VERSION = 1
@@ -131,6 +131,8 @@ function validateEntry(name: string, raw: RawFeedEntry, source: string): FeedEnt
     'on_idle',
     'max_pending',
     'filter',
+    'optional',
+    'scope',
   ])
   for (const key of Object.keys(raw)) {
     if (!allowed.has(key)) {
@@ -163,6 +165,31 @@ function validateEntry(name: string, raw: RawFeedEntry, source: string): FeedEnt
     }
   }
 
+  const optional = raw.optional === true
+  if (raw.optional !== undefined && typeof raw.optional !== 'boolean') {
+    throw new ManifestError(`feed "${name}": "optional" must be a boolean`, source)
+  }
+
+  const scope = validateScope(name, raw.scope, optional, source)
+
+  for (const [key, value] of Object.entries(env)) {
+    if (value.startsWith('scope:')) {
+      const field = value.slice('scope:'.length)
+      if (!optional) {
+        throw new ManifestError(
+          `feed "${name}": env "${key}" references scope:${field} but the feed is not optional`,
+          source,
+        )
+      }
+      if (!scope || !(field in scope)) {
+        throw new ManifestError(
+          `feed "${name}": env "${key}" references undeclared scope field "${field}"`,
+          source,
+        )
+      }
+    }
+  }
+
   const onIdle = raw.on_idle === undefined ? 'wake' : raw.on_idle
   if (!ON_IDLE_VALUES.includes(onIdle as OnIdle)) {
     throw new ManifestError(
@@ -190,8 +217,70 @@ function validateEntry(name: string, raw: RawFeedEntry, source: string): FeedEnt
     onIdle: onIdle as OnIdle,
     maxPending,
     filter,
+    optional,
+    scope,
     source,
   }
+}
+
+const SCOPE_FIELD_PATTERN = /^[a-z][a-z0-9_]*$/
+
+function validateScope(
+  name: string,
+  scope: unknown,
+  optional: boolean,
+  source: string,
+): Record<string, ScopeField> | undefined {
+  if (scope === undefined) return undefined
+  if (!optional) {
+    throw new ManifestError(
+      `feed "${name}": "scope" is only allowed on optional feeds`,
+      source,
+    )
+  }
+  if (typeof scope !== 'object' || scope === null || Array.isArray(scope)) {
+    throw new ManifestError(`feed "${name}": "scope" must be an object`, source)
+  }
+  const out: Record<string, ScopeField> = {}
+  for (const [field, rawField] of Object.entries(scope as Record<string, unknown>)) {
+    if (!SCOPE_FIELD_PATTERN.test(field)) {
+      throw new ManifestError(
+        `feed "${name}": scope field "${field}" must match ${SCOPE_FIELD_PATTERN}`,
+        source,
+      )
+    }
+    if (typeof rawField !== 'object' || rawField === null || Array.isArray(rawField)) {
+      throw new ManifestError(`feed "${name}": scope "${field}" must be an object`, source)
+    }
+    const f = rawField as Record<string, unknown>
+    const allowed = new Set(['type', 'pattern'])
+    for (const key of Object.keys(f)) {
+      if (!allowed.has(key)) {
+        throw new ManifestError(`feed "${name}": unknown scope field key "${key}"`, source)
+      }
+    }
+    if (f.type !== 'string') {
+      throw new ManifestError(
+        `feed "${name}": scope "${field}" requires "type": "string"`,
+        source,
+      )
+    }
+    if (f.pattern !== undefined) {
+      if (typeof f.pattern !== 'string') {
+        throw new ManifestError(`feed "${name}": scope "${field}" pattern must be a string`, source)
+      }
+      try {
+        new RegExp(f.pattern)
+      } catch (error) {
+        throw new ManifestError(
+          `feed "${name}": scope "${field}" has an invalid pattern: ${(error as Error).message}`,
+          source,
+        )
+      }
+    }
+    out[field] = { type: 'string', pattern: f.pattern as string | undefined }
+  }
+  return out
 }
 
 function validateFilter(name: string, filter: unknown, source: string): FilterSpec | undefined {

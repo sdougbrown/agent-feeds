@@ -26,6 +26,17 @@ describe('resolveEnv', () => {
     })
   })
 
+  it('resolves scope references', () => {
+    const scoped = { ...context, scope: { url: 'https://x/pull/7' } }
+    expect(resolveEnv('a', { URL: 'scope:url' }, scoped)).toEqual({
+      URL: 'https://x/pull/7',
+    })
+  })
+
+  it('throws when a scope reference has no bound value', () => {
+    expect(() => resolveEnv('a', { U: 'scope:url' }, context)).toThrow(/scope:url/)
+  })
+
   it('throws naming the feed on a missing required reference', () => {
     try {
       resolveEnv('myfeed', { T: 'env:NOPE' }, context)

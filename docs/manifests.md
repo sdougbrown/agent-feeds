@@ -34,6 +34,38 @@ A path may be a file or a directory (only `.json` files load from directories). 
 | `on_idle` | `"wake" \| "hold"` | No | Default `"wake"`. Advisory for adapters: whether an event may start a new run when the session is idle. |
 | `max_pending` | `int ≥ 0` | No | Default `16`. Cap on queued undelivered events; past the cap the oldest is dropped unread. `0` queues nothing. |
 | `filter` | `Filter` | No | Screen records before delivery. Exactly one of `question` or `command`. |
+| `optional` | `bool` | No | Default `false`. When `true`, the feed does not start with the session; the model starts instances with `feeds_subscribe`. |
+| `scope` | `map<string, ScopeField>` | No | Allowed only when `optional: true`. Keys match `^[a-z][a-z0-9_]*$`; each value is `{ "type": "string", "pattern"?: regex }`. |
+
+## Optional feeds (`feeds_subscribe` / `feeds_unsubscribe`)
+
+An `optional: true` feed does not run until the model subscribes:
+
+```json
+{
+  "version": 1,
+  "feeds": {
+    "git-feedback": {
+      "description": "Review-feedback events for one GitHub pull request.",
+      "command": ["git-feedback", "feed"],
+      "optional": true,
+      "scope": {
+        "url": { "type": "string", "pattern": "^https://github\\.com/[^/]+/[^/]+/(pull|issues)/[0-9]+$" }
+      },
+      "env": { "GIT_FEEDBACK_URL": "scope:url" },
+      "restart": true
+    }
+  }
+}
+```
+
+- **Starting an instance:** `feeds_subscribe` with `{ "feed": "git-feedback", "scope": { "url": "..." } }`. Scope values are validated against the schema — missing fields, unknown fields, and pattern mismatches are refused.
+- **Instance identity:** `feed:<name>` unscoped, `feed:<name>[field=value;...]` with fields sorted by name and values query-escaped, plus `;once` inside the brackets when set. The same feed, scope, and end condition reaches the existing instance; a different one is a different instance.
+- **Instance cap:** at most 8 subscribed instances run at once. A ninth subscription is refused until one is stopped.
+- **Stopping:** `feeds_unsubscribe` with the instance ID. Already-queued events are not withdrawn. Resubscribing a stopped instance starts it again.
+- **`once`:** an instance started with `once: true` stops itself after its first delivered input; that input still arrives. There is deliberately no `until_job` — see the design decisions in `docs/architecture.md`.
+- **Delivery:** instances deliver through the same pipeline as always-on feeds — the same queue, filters, push hooks, and wake behavior.
+- **Lifetime:** subscriptions live with the runner process. They are not restored across restarts yet.
 
 ## Env values
 
@@ -43,6 +75,7 @@ A path may be a file or a directory (only `.json` files load from directories). 
 | `env:NAME` | Required from the host environment; unresolved fails the feed attempt. |
 | `env?:NAME` | Optional; omitted when absent. |
 | `session:id` | The session's native ID; the feed attempt fails when no session ID is known. |
+| `scope:NAME` | The subscription's scope value for NAME; only valid on optional feeds, and NAME must be a declared scope field. |
 
 ## Filters
 

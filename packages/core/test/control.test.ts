@@ -14,6 +14,7 @@ const entry: FeedEntry = {
   restart: false,
   onIdle: 'wake',
   maxPending: 16,
+  optional: false,
   source: 'test',
 }
 
