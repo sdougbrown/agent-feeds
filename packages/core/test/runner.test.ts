@@ -150,7 +150,7 @@ describe('FeedRunner', () => {
     const pushed: FeedEvent[] = []
     const runner = new FeedRunner(
       [entry({ name: 'inbox', delivery: 'steer' })],
-      { onEvent: (event) => pushed.push(event) },
+      { onEvent: (event) => { pushed.push(event) } },
     )
     runners.push(runner)
     runner.start()

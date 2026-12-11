@@ -197,7 +197,7 @@ describe('optional feeds', () => {
         optionalEntry({ name: 'a', scope: { url: { type: 'string' } } }),
         optionalEntry({ name: 'b' }),
       ],
-      { onEvent: (event) => pushed.push(event) },
+      { onEvent: (event) => { pushed.push(event) } },
     )
     runners.push(runner)
     runner.start()
