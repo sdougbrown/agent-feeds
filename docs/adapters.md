@@ -4,11 +4,11 @@ How agent-feeds reaches the model in each harness, and what each adapter still o
 
 | Harness | Package | Runner home | Delivery | Status |
 |---|---|---|---|---|
-| Claude Code | `marketplace/plugins/agent-feeds` (`.claude-plugin/` + `hooks/hooks.json`) | `@dougbots/agent-feeds-mcp` process | MCP tools + hook `additionalContext` | **Driven live** (claude -p, haiku): tools drained real events; hook-injected context quoted verbatim by the model |
+| Claude Code | `marketplace/plugins/agent-feeds` (`.claude-plugin/` + `hooks/hooks.json`) | `@dougbots/agent-feeds-mcp` process | MCP tools + hook `additionalContext` | **Driven live twice**: scratch-config drive, then the real marketplace install from GitHub with the published npm package — tools and hook injection both verified in installed-plugin sessions |
 | Codex | `marketplace/plugins/agent-feeds` (`.codex-plugin/` + `hooks/codex.json`) | `@dougbots/agent-feeds-mcp` process | MCP tools + spool | **MCP tools driven live** (codex exec, gpt-6-luna). Hook/spool path unproven — needs the plugin installed in a codex build that supports the hook manifest |
 | Antigravity | `marketplace/plugins/agent-feeds` (`.antigravity-plugin/` + sidecar) | `@dougbots/agent-feeds-mcp` process | MCP tools + sidecar push | Sidecar conversation discovery needs a live drive |
-| pi | `packages/pi` | In-process (extension) | Push via `sendUserMessage` + poll tool | Event/session API shapes mirror avenor's pi package; verify |
-| OpenCode | `packages/opencode` | In-process (plugin) | Poll only (`chat.message` cannot inject) | Tool registration mirrors avenor's plugin; verify |
+| pi | `packages/pi` | In-process (extension) | Push via `sendUserMessage` + poll tool | **Driven live** (pi -p -e, glm-flash): 16 events drained verbatim; push delivery still unverified |
+| OpenCode | `packages/opencode` | In-process (plugin) | Poll only (`chat.message` cannot inject) | **Driven live** (opencode run --standalone, glm-flash): 16 events drained verbatim through the V2 tool registration |
 | dsh | — | — | — | Not built. A `SubagentProvider`-style bundle is the likely shape once the other adapters settle |
 
 ## The common contract
