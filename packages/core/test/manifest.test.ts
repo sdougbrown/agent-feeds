@@ -360,8 +360,37 @@ describe('manifest-source commands', () => {
   })
 })
 
-describe('project-scope opt-in rule', () => {
-  const dir = path.join('/tmp', `agent-feeds-scope-${Date.now()}`)
+describe('streamed manifests (non-directory paths)', () => {
+  it('reads a fifo as one manifest — the process-substitution path', async () => {
+    const dir = path.join('/tmp', `agent-feeds-fifo-${Date.now()}`)
+    fs.mkdirSync(dir, { recursive: true })
+    const fifo = path.join(dir, 'feeds.fifo')
+    await new Promise<void>((resolve, reject) => {
+      const { execFile } = require('node:child_process')
+      execFile('mkfifo', [fifo], (error: Error | null) => (error ? reject(error) : resolve()))
+    })
+    const manifest = JSON.stringify({
+      version: 1,
+      feeds: { piped: { command: ['x'], optional: true } },
+    })
+    try {
+      // The writer blocks on open until the reader opens; start it first.
+      const writer = Bun.spawn(['node', '-e', `require('node:fs').writeFileSync(process.argv[1], ${JSON.stringify(manifest)})`, fifo])
+      const read = loadManifests([fifo])
+      const timeout = new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('fifo read hung')), 5_000),
+      )
+      const entries = await Promise.race([read, timeout])
+      expect(entries).toHaveLength(1)
+      expect(entries[0]!.name).toBe('piped')
+      await writer.exited
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('project-scope opt-in rule', () => {  const dir = path.join('/tmp', `agent-feeds-scope-${Date.now()}`)
 
   it('rejects a mandatory feed loaded from project scope', async () => {
     const project = path.join(dir, 'proj', '.agents', 'feeds')

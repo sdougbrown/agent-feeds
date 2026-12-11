@@ -80,11 +80,16 @@ async function listManifestFiles(discoveredPath: string): Promise<string[]> {
   } catch {
     return [] // A missing path is ignored, not an error.
   }
-  if (stat.isFile()) return [absolute]
-  const names = (await fs.readdir(absolute)).sort()
-  return names
-    .filter((name) => MANIFEST_EXTENSIONS.has(path.extname(name)))
-    .map((name) => path.join(absolute, name))
+  if (stat.isDirectory()) {
+    const names = (await fs.readdir(absolute)).sort()
+    return names
+      .filter((name) => MANIFEST_EXTENSIONS.has(path.extname(name)))
+      .map((name) => path.join(absolute, name))
+  }
+  // Any non-directory path reads as one manifest — regular files, and
+  // streams like bash process substitution (`AGENT_FEEDS_PATH=<(broker)`),
+  // which is how a wrapper launcher injects manifests without staging files.
+  return [absolute]
 }
 
 export interface LoadManifestsOptions {
