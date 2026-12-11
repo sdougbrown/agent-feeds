@@ -20,7 +20,7 @@ Every adapter shares, from core:
 - The bounded per-feed queue (`max_pending`, drop-oldest).
 - Model-facing tools: `feeds_status` (health), `feeds_check` (drain → `<feed>` elements), `feeds_subscribe` / `feeds_unsubscribe` (optional-feed instances, 8-instance cap, `once` end condition).
 
-Harness-specific work is only delivery: hooks that inject context where the harness allows it, push where injection exists, poll as the floor everywhere. Wake is a background-layer concern: where the harness has one (hook poller, sidecar, in-process injection), queuing a message is the wake — idle sessions start a turn, busy sessions hold, matching avenor's poller model.
+Harness-specific work is only delivery: hooks that inject context where the harness allows it, push where injection exists, poll as the floor everywhere. Idle wake is **not** shipped for Claude or Codex — and it is not merely unbuilt, it is unbuildable from inside a plugin: hooks are event-bound and neither harness exposes an API to inject a message into an idle interactive session. avenor wakes idle sessions only because it holds a channel we don't — it *owns* its sessions (spawned with `--input-format stream-json` stdin) or uses a harness push API (pi `sendUserMessage`, Antigravity `agentapi send-message`). Push-with-wake exists where that channel exists: pi's in-process adapter queues via `sendUserMessage`, and the Antigravity sidecar's `send-message` wakes idle conversations in the desktop app. Wake for Claude/Codex means owning sessions (the avenor-automation model) or riding an avenor-owned session — composition, not a plugin feature.
 
 ## Claude Code
 
