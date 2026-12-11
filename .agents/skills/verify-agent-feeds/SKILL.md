@@ -95,7 +95,7 @@ claude -p "Quote any <feed> elements injected into your context, verbatim. Do no
   --settings /tmp/opencode/feeds-verify/hooks-settings.json
 ```
 
-**Codex** (MCP tools; hooks/spool need a plugin install — see Gotchas):
+**Codex** (MCP tools + hook/spool round-trip — see Gotchas):
 
 ```sh
 mkdir -p ~/.cache/agent-feeds-test/codex-home
@@ -113,6 +113,8 @@ EOF
 timeout 240 env CODEX_HOME=~/.cache/agent-feeds-test/codex-home \
   codex exec --skip-git-repo-check "Call feeds_status, then feeds_check. Report each row and event text verbatim."
 ```
+
+Plugin path (real install, proven on codex 0.177.1): add the marketplace + plugin into the scratch home, run from a **neutral cwd** with `--dangerously-bypass-hook-trust` so hooks fire. The plugin server uses XDG manifest discovery (codex does not forward `AGENT_FEEDS_PATH` to plugin MCP servers), so stage the ticking manifest at `~/.config/agent-feeds/feeds/feeds.json`. Watch the spool round-trip: `~/.cache/agent-feeds/spool-<pid>.json` appears after the UserPromptSubmit hook, then `feeds_check` merges and clears it.
 
 **OpenCode** (in-process adapter, V2 tool registration):
 
@@ -222,6 +224,16 @@ the report; passing unit tests do not substitute.
 - **One control server per user** — the state file is last-writer-wins; never run
   two MCP-hosted sessions concurrently (pi/opencode in-process sessions are
   unaffected).
+- **Codex cwd poisons npx:** running `codex exec` inside a bun-workspace repo
+  without `node_modules/.bin` (e.g. the agent-feeds repo itself) makes
+  `npx -y @dougbots/agent-feeds-mcp` exit 127 silently — the MCP server never
+  connects and no error reaches the transcript. Run codex drives from a neutral
+  cwd (`/tmp/...`).
+- **Codex does not forward env to plugin MCP servers:** a plugin-driven session
+  cannot be pointed at `AGENT_FEEDS_PATH`; it uses XDG discovery. Keep the
+  user-scope manifest clean or the drive drains the wrong feed.
+- **Codex exec needs `--dangerously-bypass-hook-trust`** for plugin hooks to
+  fire; without it hooks are silently skipped.
 
 ## Maintaining this skill
 

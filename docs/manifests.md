@@ -61,7 +61,6 @@ The wrapper-launcher flow this enables: stage one tiny user-scope manifest that 
 | `restart` | `bool` | No | Default `false`. Restart with exponential backoff (1s doubling to 60s; an attempt up ≥60s resets backoff). |
 | `on_idle` | `"wake" \| "hold"` | No | Default `"wake"`. Advisory for adapters: whether an event may start a new run when the session is idle. |
 | `max_pending` | `int ≥ 0` | No | Default `16`. Cap on queued undelivered events; past the cap the oldest is dropped unread. `0` queues nothing. |
-| `delivery` | `"steer" \| "followUp"` | No | Push urgency for adapters that inject mid-run (pi): `steer` injects into the current turn, `followUp` (default) queues for the next. Advisory elsewhere. |
 | `filter` | `Filter` | No | Screen records before delivery. Exactly one of `question` or `command`. |
 | `optional` | `bool` | No | Default `false`. When `true`, the feed does not start with the session; the model starts instances with `feeds_subscribe`. |
 | `delivery` | `"steer" \| "followUp"` | No | Push urgency for adapters that inject mid-run (pi): `steer` injects into the current turn, `followUp` (default) queues for the next. Advisory elsewhere. |

@@ -6,7 +6,8 @@
   `hookSpecificOutput.additionalContext`
 - Boot-race grace: a control server under 5s old gets a bounded poll window
 - Spool mode (`--spool`) for harnesses whose hooks cannot inject (Codex) — merges
-  back through `feeds_check`
+  back through `feeds_check`. Proven on codex 0.177.1: hook drains the control
+  server into `spool-<pid>.json`, `feeds_check` merges and clears.
 
 ## How to get to it (user POV)
 

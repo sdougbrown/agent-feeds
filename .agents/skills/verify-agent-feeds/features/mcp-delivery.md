@@ -47,5 +47,6 @@ model quotes. A `once` subscription stops after delivering its first input.
   (ticks keep arriving between calls).
 - Claude tool names are `mcp__agent-feeds__<tool>`; each `--allowedTools` value is
   one name.
-- Codex needs auth copied into the scratch `CODEX_HOME`; its hook/spool path is not
-  covered here (needs a plugin install).
+- Codex needs auth copied into the scratch `CODEX_HOME`; its hook/spool path is
+  covered in the skill's Codex section (plugin install + neutral cwd + hook
+  trust bypass).
