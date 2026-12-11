@@ -48,3 +48,8 @@ Harnesses whose hooks cannot inject context (Codex) write drained events to a sp
 - Timer feeds, state/view feeds, MCP resource feeds, image payloads.
 - YAML/TOML manifests (JSON only).
 - A decision-model-backed question filter in the MCP server (the decider hook exists in core; the MCP server passes it through unfiltered).
+
+## Design decisions
+
+- **`on_idle: wake` is a background-layer concern, not a daemon concern.** poo wakes sessions from its daemon; here, the plugin's background layer plays that role — a hook poller, a sidecar, or an in-process injection can all queue a message into the session, and queueing is the wake (the same model as avenor's codex poller: idle sessions start a turn, busy sessions hold until the next safe point). Harnesses with no background layer fall back to poll delivery.
+- **No `until_job` end condition, ever.** It binds to poo's job system, which other harnesses lack. `once` (stop after first delivered input) covers the self-terminating case; for "stop when the work is done," the model unsubscribes itself — it has the context a job reference was only approximating.

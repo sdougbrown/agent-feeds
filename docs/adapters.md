@@ -20,7 +20,7 @@ Every adapter shares, from core:
 - The bounded per-feed queue (`max_pending`, drop-oldest).
 - Two model-facing tools: `feeds_status` (health) and `feeds_check` (drain → `<feed>` elements).
 
-Harness-specific work is only delivery: hooks that inject context where the harness allows it, push where injection exists, poll as the floor everywhere.
+Harness-specific work is only delivery: hooks that inject context where the harness allows it, push where injection exists, poll as the floor everywhere. Wake is a background-layer concern: where the harness has one (hook poller, sidecar, in-process injection), queuing a message is the wake — idle sessions start a turn, busy sessions hold, matching avenor's poller model.
 
 ## Claude Code
 
