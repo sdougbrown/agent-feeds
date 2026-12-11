@@ -91,14 +91,25 @@ describe('FeedRunner', () => {
     expect(rows['with-restart']!.restarts).toBeGreaterThan(0)
   })
 
-  it('drops the oldest event past max_pending', async () => {
+  it('drops the oldest event past max_pending, warning once per episode', async () => {
     const burst = path.join(tmp, 'burst.mjs')
     await fsp.writeFile(burst, 'for (let i = 0; i < 10; i++) console.log(JSON.stringify({ text: String(i) }))')
-    const runner = new FeedRunner([entry({ name: 'burst', maxPending: 3, command: ['node', burst] })])
+    const warns: string[] = []
+    const runner = new FeedRunner([entry({ name: 'burst', maxPending: 3, command: ['node', burst] })], {
+      logger: (level, message) => {
+        if (level === 'warn' && message.includes('queue overflow')) warns.push(message)
+      },
+    })
     runners.push(runner)
     runner.start()
-    await until(() => runner.pending === 3)
+    await until(() => runner.pending === 3, 10_000)
     expect(runner.drain().map((e) => e.text)).toEqual(['7', '8', '9'])
+    // One warn for the episode, not one per dropped record.
+    expect(warns).toHaveLength(1)
+    // The episode closed on drain; a second burst warns once more.
+    runner.start()
+    await until(() => runner.pending === 3, 10_000)
+    expect(warns).toHaveLength(2)
   })
 
   it('binds session:id and env references into the command environment', async () => {

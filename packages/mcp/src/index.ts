@@ -27,9 +27,9 @@ import {
   loadManifests,
   FeedRunner,
   renderFeedElement,
-  escapeXml,
   startControlServer,
   readSpool,
+  renderStatus,
   type FeedEvent,
 } from '@dougbots/agent-feeds-core'
 
@@ -123,15 +123,7 @@ async function main(): Promise<void> {
       if (rows.length === 0) {
         return { content: [{ type: 'text', text: 'No feeds are configured.' }] }
       }
-      const lines = rows.map((row) => {
-        const label = row.id ?? row.name
-        const bits = [`${label}: ${row.state}`]
-        if (row.description) bits.push(`— ${row.description}`)
-        bits.push(`(queued: ${row.queued}${row.restarts ? `, restarts: ${row.restarts}` : ''})`)
-        if (row.lastError) bits.push(`last error: ${row.lastError}`)
-        return bits.join(' ')
-      })
-      return { content: [{ type: 'text', text: lines.join('\n') }] }
+      return { content: [{ type: 'text', text: renderStatus(rows) }] }
     },
   )
 
@@ -166,13 +158,7 @@ async function main(): Promise<void> {
     'feeds-status',
     'feeds://status',
     async () => {
-      const rows = runner.status()
-      const summary = rows.length
-        ? rows
-            .map((row) => `${row.name}: ${row.state}, queued ${row.queued}${row.lastError ? `, last error: ${escapeXml(row.lastError)}` : ''}`)
-            .join('\n')
-        : 'No feeds are configured.'
-      return { contents: [{ uri: 'feeds://status', text: summary, mimeType: 'text/plain' }] }
+      return { contents: [{ uri: 'feeds://status', text: renderStatus(runner.status()), mimeType: 'text/plain' }] }
     },
   )
 

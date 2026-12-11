@@ -89,8 +89,8 @@ export type FeedState =
 
 export interface FeedStatusRow {
   name: string
-  /** Instance ID: the feed name for manifest feeds, `feed:<name>[...]` for subscribed instances. */
-  id?: string
+  /** The instance key: the feed name for manifest feeds, `feed:<name>[...]` for subscribed instances. */
+  id: string
   description: string
   state: FeedState
   lastError?: string

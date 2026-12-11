@@ -41,20 +41,28 @@ export async function drainRemote(
   return body.events
 }
 
-/** Find the running control server via the well-known state file and drain it. */
-export async function drainFromStateFile(
-  stateFile?: string,
-): Promise<{ state: ControlStateFile; events: FeedEvent[] } | null> {
-  const state = await readControlState(stateFile)
-  if (!state) return null
-  const events = await drainRemote(state.url)
-  return { state, events }
+/**
+ * Render status rows as the one-line-per-feed text the model sees through
+ * `feeds_status`. The single formatter for every adapter.
+ */
+export function renderStatus(rows: FeedStatusRow[]): string {
+  if (rows.length === 0) return 'No feeds are configured.'
+  return rows
+    .map((row) => {
+      const bits = [`${row.id}: ${row.state}`]
+      if (row.description) bits.push(`— ${row.description}`)
+      bits.push(`(queued: ${row.queued}${row.restarts > 0 ? `, restarts: ${row.restarts}` : ''})`)
+      if (row.lastError) bits.push(`last error: ${row.lastError}`)
+      return bits.join(' ')
+    })
+    .join('\n')
 }
 
 /**
  * Spool path for out-of-band delivery. Harnesses whose hook output has no
  * context channel (Codex) append drained events here instead; the MCP
- * server's `feeds_check` merges them back so nothing is lost.
+ * server's `feeds_check` merges them back so nothing is lost. The file is
+ * line-delimited JSON, one event per line, appended without read-modify-write.
  */
 export function spoolPathFor(pid: number): string {
   const cache = process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache')
@@ -73,10 +81,24 @@ export async function readSpool(pid?: number): Promise<FeedEvent[]> {
     return []
   }
   await fs.rm(file, { force: true })
-  try {
-    const parsed = JSON.parse(text)
-    return Array.isArray(parsed) ? (parsed as FeedEvent[]) : []
-  } catch {
-    return []
+  const events: FeedEvent[] = []
+  for (const line of text.split('\n')) {
+    if (line.trim() === '') continue
+    try {
+      const parsed = JSON.parse(line) as Partial<FeedEvent>
+      if (typeof parsed.feed === 'string' && typeof parsed.text === 'string') {
+        const event: FeedEvent = {
+          feed: parsed.feed,
+          text: parsed.text,
+          receivedAt:
+            typeof parsed.receivedAt === 'string' ? parsed.receivedAt : new Date().toISOString(),
+        }
+        if (typeof parsed.from === 'string') event.from = parsed.from
+        events.push(event)
+      }
+    } catch {
+      // A torn or non-JSON line is skipped; the rest of the spool survives.
+    }
   }
+  return events
 }

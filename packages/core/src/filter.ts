@@ -134,7 +134,3 @@ export async function runCommandFilter(
   }
   return out
 }
-
-export function totalBytesOf(chunks: Buffer[]): number {
-  return chunks.reduce((sum, chunk) => sum + chunk.length, 0)
-}

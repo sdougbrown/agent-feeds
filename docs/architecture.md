@@ -40,6 +40,8 @@ The runner is the single source of truth for the queue; adapters choose whether 
 
 Out-of-process consumers (hook scripts, sidecars) cannot reach into the MCP server's memory, so the MCP server runs a loopback-only HTTP control server and records its URL in a well-known state file (`$XDG_CACHE_HOME/agent-feeds/agent-feeds.json`). Endpoints: `GET /status`, `POST /drain`, `POST /drain/<name>`.
 
+One known limitation: the state file is a single well-known path written by every control server, last writer wins — hooks drain only the most recent session's server. One live harness session at a time is the assumption; per-session state files matched against hook input are the fix when it matters.
+
 Harnesses whose hooks cannot inject context (Codex) write drained events to a spool file instead; `feeds_check` merges the spool back so nothing is lost.
 
 ## What v1 does not have (yet)

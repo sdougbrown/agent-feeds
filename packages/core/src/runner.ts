@@ -65,6 +65,11 @@ interface FeedInstance {
   stopped: boolean
   queue: BoundedQueue<FeedEvent>
   warnedNoDecider: boolean
+  /** Warn-once flags and drop counter for the queue-overflow episode. */
+  warnedOverflow: boolean
+  droppedCount: number
+  /** Warn-once flag for decider-call failures. */
+  warnedDeciderFailure: boolean
   /** True while a command filter is evaluating a record. */
   filtering: boolean
   /** Exit reason observed while `filtering`, deferred to handleRecord. */
@@ -128,6 +133,9 @@ export class FeedRunner {
       stopped: true,
       queue: new BoundedQueue(entry.maxPending),
       warnedNoDecider: false,
+      warnedOverflow: false,
+      droppedCount: 0,
+      warnedDeciderFailure: false,
       filtering: false,
       deferredExit: null,
       failing: false,
@@ -150,11 +158,18 @@ export class FeedRunner {
         instance.restartTimer = null
       }
       instance.queue.clear()
-      if (instance.child && instance.child.exitCode === null) {
-        instance.child.kill('SIGTERM')
-      }
+      const child = instance.child
       instance.child = null
       instance.state = 'stopped'
+      if (child && child.exitCode === null) {
+        child.kill('SIGTERM')
+        // Escalate: a child that ignores SIGTERM must not outlive the
+        // session holding its pipes.
+        const escalate = setTimeout(() => {
+          if (child.exitCode === null) child.kill('SIGKILL')
+        }, 500)
+        escalate.unref?.()
+      }
     }
   }
 
@@ -214,21 +229,12 @@ export class FeedRunner {
     this.unsubscribeInternal(instance)
   }
 
-  /** Which optional feeds can be subscribed to, with their scope schemas. */
-  subscribable(): Array<{ name: string; description: string; scope?: Record<string, { type: 'string'; pattern?: string }> }> {
-    return [...this.declared.values()]
-      .filter((entry) => entry.optional)
-      .map((entry) => ({
-        name: entry.name,
-        description: entry.description,
-        scope: entry.scope,
-      }))
-  }
+  /** Which optional feeds can be subscribed to is surfaced through status(); no separate catalog. */
 
   status(): FeedStatusRow[] {
     const rows: FeedStatusRow[] = [...this.instances.values()].map((instance) => ({
       name: instance.entry.name,
-      id: instance.fromManifest ? undefined : instance.id,
+      id: instance.id,
       description: instance.entry.description,
       state: instance.state,
       lastError: instance.lastError,
@@ -237,7 +243,8 @@ export class FeedRunner {
       restarts: instance.restarts,
     }))
     // Declared-but-unsubscribed optional feeds show as stopped so the model
-    // can discover what it may subscribe to.
+    // can discover what it may subscribe to. The id shown is the ID an
+    // unscoped subscription would take.
     for (const entry of this.declared.values()) {
       if (!entry.optional) continue
       const declaredId = `feed:${entry.name}`
@@ -258,7 +265,9 @@ export class FeedRunner {
   /** Drain every queued event (all instances). */
   drain(): FeedEvent[] {
     const out: FeedEvent[] = []
-    for (const instance of this.instances.values()) out.push(...instance.queue.drainAll())
+    for (const instance of this.instances.values()) {
+      out.push(...this.drainInstance(instance))
+    }
     return out
   }
 
@@ -266,14 +275,30 @@ export class FeedRunner {
    * Drain every queued event for one feed — the manifest feed's own instance
    * and all subscribed instances of it. Accepts a feed name or an instance ID.
    */
-  drainFeed(name: string): FeedEvent[] {
+  drainFeed(feedOrInstance: string): FeedEvent[] {
     const out: FeedEvent[] = []
     for (const instance of this.instances.values()) {
-      if (instance.entry.name === name || instance.id === name) {
-        out.push(...instance.queue.drainAll())
+      if (instance.entry.name === feedOrInstance || instance.id === feedOrInstance) {
+        out.push(...this.drainInstance(instance))
       }
     }
     return out
+  }
+
+  /**
+   * Drain one instance and close its overflow episode: the warn-once flag
+   * resets and the drop count reports what the episode discarded.
+   */
+  private drainInstance(instance: FeedInstance): FeedEvent[] {
+    const events = instance.queue.drainAll()
+    if (instance.warnedOverflow) {
+      this.log('info', `queue overflow episode ended; ${instance.droppedCount} input(s) dropped unread`, {
+        feed: instance.id,
+      })
+      instance.warnedOverflow = false
+      instance.droppedCount = 0
+    }
+    return events
   }
 
   get pending(): number {
@@ -470,12 +495,18 @@ export class FeedRunner {
           filter.question,
           record,
         ).catch((error) => {
-          this.log('warn', `decider call failed; passing through`, {
-            feed: instance.id,
-            error: (error as Error).message,
-          })
+          // Episode rule: one warn per instance until a call succeeds, so a
+          // failing decider does not announce itself per record.
+          if (!instance.warnedDeciderFailure) {
+            instance.warnedDeciderFailure = true
+            this.log('warn', `decider call failed; passing through unfiltered until it succeeds`, {
+              feed: instance.id,
+              error: (error as Error).message,
+            })
+          }
           return null
         })
+        if (answer !== null && answer !== undefined) instance.warnedDeciderFailure = false
         if (answer === false) {
           this.log('debug', 'question filter dropped record', {
             feed: instance.id,
@@ -492,9 +523,15 @@ export class FeedRunner {
         receivedAt: new Date().toISOString(),
       })
       if (!delivered) {
-        this.log('warn', 'queue overflow; oldest input dropped', {
-          feed: instance.id,
-        })
+        instance.droppedCount += 1
+        if (!instance.warnedOverflow) {
+          // Episode rule: one warn when the overflow begins, not one per
+          // dropped record; the drain summary reports the total.
+          instance.warnedOverflow = true
+          this.log('warn', 'queue overflow; dropping oldest inputs until drained', {
+            feed: instance.id,
+          })
+        }
         continue
       }
       queued += 1

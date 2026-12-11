@@ -16,6 +16,7 @@ import {
   loadManifests,
   FeedRunner,
   renderFeedElement,
+  renderStatus,
 } from '@dougbots/agent-feeds-core'
 
 let runner: FeedRunner | null = null
@@ -36,17 +37,7 @@ export function formatEvents(drainFrom: string | undefined): string {
 }
 
 export function statusText(): string {
-  const rows = runner?.status() ?? []
-  if (rows.length === 0) return 'No feeds are configured.'
-  return rows
-    .map((row) => {
-      const bits = [`${row.id ?? row.name}: ${row.state}`]
-      if (row.description) bits.push(`— ${row.description}`)
-      bits.push(`(queued: ${row.queued})`)
-      if (row.lastError) bits.push(`last error: ${row.lastError}`)
-      return bits.join(' ')
-    })
-    .join('\n')
+  return renderStatus(runner?.status() ?? [])
 }
 
 /** Explicit return type so the generated d.ts never references harness types. */

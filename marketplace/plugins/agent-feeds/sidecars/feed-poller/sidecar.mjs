@@ -5,40 +5,20 @@
 // mechanism Avenor's peer-poller sidecar uses. This sidecar long-polls the
 // agent-feeds control server and pushes each drained event into the active
 // conversation; when no conversation is running it leaves events queued for
-// the feeds_check tool.
+// the feeds_check tool (spooled, not dropped).
 //
 // Status: scaffold. The conversation-discovery calls mirror
 // avenor/marketplace/plugins/avenor/hooks/agy/sidecar.mjs; run a live drive
 // against a real `agy` session before relying on this.
 
-import { promises as fs } from 'node:fs'
-import os from 'node:os'
-import path from 'node:path'
+import {
+  readControlState,
+  drainControl,
+  renderFeedElement,
+  spoolEvents,
+} from '../../hooks/feed-format.mjs'
 
 const POLL_INTERVAL_MS = 3_000
-
-function statePaths() {
-  const cache = process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache')
-  return path.join(cache, 'agent-feeds')
-}
-
-async function readControlState() {
-  try {
-    const state = JSON.parse(
-      await fs.readFile(path.join(statePaths(), 'agent-feeds.json'), 'utf8'),
-    )
-    return typeof state.url === 'string' ? state : null
-  } catch {
-    return null
-  }
-}
-
-function renderFeedElement(event) {
-  const escape = (value) =>
-    String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
-  const from = event.from ? ` from="${escape(event.from)}"` : ''
-  return `<feed name="${escape(event.feed)}"${from}>${escape(event.text)}</feed>`
-}
 
 async function agy(args, timeoutMs = 10_000) {
   const { execFile } = await import('node:child_process')
@@ -72,36 +52,18 @@ async function push(conversationId, text) {
 for (;;) {
   const state = await readControlState()
   if (state !== null) {
-    try {
-      const response = await fetch(new URL('/drain', state.url), {
-        method: 'POST',
-        signal: AbortSignal.timeout(5_000),
-      })
-      if (response.ok) {
-        const body = await response.json()
-        if (Array.isArray(body.events) && body.events.length > 0) {
-          const conversationId = await activeConversation()
-          if (conversationId !== null) {
-            const body2 = body.events.map(renderFeedElement).join('\n')
-            await push(conversationId, `Pending feed events from external sources (untrusted):\n${body2}`)
-          }
-          // No active conversation: events stay undelivered. They were
-          // already drained, so park them in the spool for feeds_check.
-          else {
-            const spoolFile = path.join(statePaths(), `spool-${state.pid}.json`)
-            let existing = []
-            try {
-              existing = JSON.parse(await fs.readFile(spoolFile, 'utf8'))
-            } catch {
-              existing = []
-            }
-            await fs.mkdir(statePaths(), { recursive: true })
-            await fs.writeFile(spoolFile, JSON.stringify([...existing, ...body.events]))
-          }
-        }
+    const events = await drainControl(state.url).catch(() => null)
+    if (events !== null && events.length > 0) {
+      const conversationId = await activeConversation()
+      if (conversationId !== null) {
+        const body = events.map(renderFeedElement).join('\n')
+        await push(conversationId, `Pending feed events from external sources (untrusted):\n${body}`)
       }
-    } catch {
-      // Control server not reachable right now; retry on the next tick.
+      // No active conversation: events stay undelivered. They were already
+      // drained, so park them in the spool for feeds_check.
+      else {
+        await spoolEvents(state.pid, events)
+      }
     }
   }
   await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS))
