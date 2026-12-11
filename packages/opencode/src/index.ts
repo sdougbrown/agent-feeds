@@ -23,7 +23,10 @@ let runner: FeedRunner | null = null
 
 export async function startFeeds(sessionId?: string): Promise<number> {
   if (runner) return runner.status().length
-  const entries = await loadManifests(discoverManifestPaths(process.env))
+  const { paths, projectPath } = discoverManifestPaths(process.env, process.cwd())
+  const entries = await loadManifests(paths, {
+    projectPaths: projectPath ? [projectPath] : [],
+  })
   runner = new FeedRunner(entries, { sessionId, cwd: process.cwd() })
   runner.start()
   return entries.length

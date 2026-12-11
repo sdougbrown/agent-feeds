@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -23,11 +24,21 @@ const ON_IDLE_VALUES: OnIdle[] = ['wake', 'hold']
 /**
  * Paths a session's feeds are discovered from, in order:
  * 1. `AGENT_FEEDS_PATH` (OS path-list separated), when set
- * 2. `$XDG_CONFIG_HOME/agent-feeds/feeds/` (default XDG directory)
+ * 2. the nearest `.agents/feeds/` at or above `cwd` (project scope)
+ * 3. `$XDG_CONFIG_HOME/agent-feeds/feeds/` (default XDG directory)
+ *
+ * The project scope is the opt-in: a session launched in a tree without an
+ * `.agents/feeds/` directory runs no project feeds, the nearest one wins
+ * so parent directories never leak feeds into a nested checkout, and — the
+ * noise guard — project-scope manifests may only declare optional feeds,
+ * so nothing runs until the model subscribes. Returns the discovered paths
+ * alongside the project path (null when none), which `loadManifests` uses
+ * to enforce that rule.
  */
 export function discoverManifestPaths(
   env: Record<string, string | undefined> = process.env,
-): string[] {
+  cwd: string = process.cwd(),
+): { paths: string[]; projectPath: string | null } {
   const paths: string[] = []
   const fromEnv = env.AGENT_FEEDS_PATH
   if (fromEnv && fromEnv.trim() !== '') {
@@ -35,11 +46,28 @@ export function discoverManifestPaths(
       if (part.trim() !== '') paths.push(part)
     }
   }
+  const projectPath = nearestAgentsFeeds(cwd)
+  if (projectPath) paths.push(projectPath)
   if (env.AGENT_FEEDS_DEFAULTS !== 'false') {
     const configHome = env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config')
     paths.push(path.join(configHome, 'agent-feeds', 'feeds'))
   }
-  return paths
+  return { paths, projectPath }
+}
+
+/**
+ * Walk up from `start` to the filesystem root, returning the first directory
+ * that contains `.agents/feeds/`. Missing directories are ignored, not errors.
+ */
+export function nearestAgentsFeeds(start: string): string | null {
+  let dir = path.resolve(start)
+  const root = path.parse(dir).root
+  for (;;) {
+    const candidate = path.join(dir, '.agents', 'feeds')
+    if (existsSync(candidate)) return candidate
+    if (dir === root) return null
+    dir = path.dirname(dir)
+  }
 }
 
 async function listManifestFiles(discoveredPath: string): Promise<string[]> {
@@ -59,12 +87,32 @@ async function listManifestFiles(discoveredPath: string): Promise<string[]> {
     .map((name) => path.join(absolute, name))
 }
 
+export interface LoadManifestsOptions {
+  /**
+   * Paths that count as project scope (`.agents/feeds/` directories).
+   * Entries loaded from these paths must declare `optional: true` — project
+   * manifests offer feeds the model subscribes to; they never impose
+   * always-on processes on every session in the tree.
+   */
+  projectPaths?: string[]
+}
+
 /**
  * Discover manifest files, parse them, and validate every entry.
  * Loading is all-or-nothing: any schema error, duplicate name, or bad shape
  * throws a ManifestError naming the offending file.
  */
-export async function loadManifests(paths: string[]): Promise<FeedEntry[]> {
+export async function loadManifests(
+  paths: string[],
+  options: LoadManifestsOptions = {},
+): Promise<FeedEntry[]> {
+  const projectPaths = options.projectPaths ?? []
+  const inProjectScope = (file: string): boolean =>
+    projectPaths.some((projectPath) => {
+      const rel = path.relative(projectPath, file)
+      return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel)
+    })
+
   const files: string[] = []
   for (const discovered of paths) files.push(...(await listManifestFiles(discovered)))
   const unique = [...new Set(files)].sort()
@@ -77,6 +125,12 @@ export async function loadManifests(paths: string[]): Promise<FeedEntry[]> {
       if (existing) {
         throw new ManifestError(
           `feed "${entry.name}" is defined by both ${existing.source} and ${file}`,
+          file,
+        )
+      }
+      if (inProjectScope(file) && !entry.optional) {
+        throw new ManifestError(
+          `feed "${entry.name}" is mandatory, but project-scope feeds must declare "optional": true — always-on feeds load only from the user config directory or AGENT_FEEDS_PATH`,
           file,
         )
       }

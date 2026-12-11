@@ -3,9 +3,15 @@
 Feed manifests declare the external event sources a session subscribes to. Discovery order:
 
 1. Paths in `AGENT_FEEDS_PATH` (OS path-list separated)
-2. `$XDG_CONFIG_HOME/agent-feeds/feeds/` (skipped when `AGENT_FEEDS_DEFAULTS=false`)
+2. The nearest `.agents/feeds/` at or above the working directory (project scope)
+3. `$XDG_CONFIG_HOME/agent-feeds/feeds/` (skipped when `AGENT_FEEDS_DEFAULTS=false`)
 
 A path may be a file or a directory (only `.json` files load from directories). Loading is all-or-nothing: a schema error or duplicate name fails the load and names the offending file. A missing path is ignored, not an error.
+
+## Scopes
+
+- **Project scope** (`.agents/feeds/`, nearest directory wins walking up from the working directory) is the opt-in: a repo that carries one *offers* feeds to the session — every entry must declare `optional: true`, and a mandatory entry there fails the load naming the file. Nothing runs until the model calls `feeds_subscribe`; that visible call is the opt-in, not ambient process spawns.
+- **User scope** (`AGENT_FEEDS_PATH` and the default XDG directory) has no such restriction — always-on feeds are the user's own hand, so they may be mandatory there.
 
 ## Envelope
 

@@ -13,7 +13,7 @@ External event sources run as long-lived commands and push asynchronous events i
 
 ## Where events come from
 
-Feed manifests are discovered from `$XDG_CONFIG_HOME/agent-feeds/feeds/` and `AGENT_FEEDS_PATH`. A manifest looks like:
+Feed manifests are discovered from the nearest `.agents/feeds/` in or above the working directory (project scope — these feeds are offers; the model subscribes with `feeds_subscribe`), the global `$XDG_CONFIG_HOME/agent-feeds/feeds/`, and `AGENT_FEEDS_PATH`. A manifest looks like:
 
 ```json
 {

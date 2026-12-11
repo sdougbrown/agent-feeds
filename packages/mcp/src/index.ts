@@ -38,8 +38,10 @@ const cwd = process.env.AGENT_FEEDS_CWD || process.cwd()
 const log = (message: string) => process.stderr.write(`agent-feeds-mcp: ${message}\n`)
 
 async function main(): Promise<void> {
-  const paths = discoverManifestPaths(process.env)
-  const entries = await loadManifests(paths)
+  const { paths, projectPath } = discoverManifestPaths(process.env, cwd)
+  const entries = await loadManifests(paths, {
+    projectPaths: projectPath ? [projectPath] : [],
+  })
   if (entries.length === 0) {
     log('no feed manifests found; the server will idle')
   }

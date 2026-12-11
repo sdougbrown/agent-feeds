@@ -36,6 +36,10 @@ Every harness gets the same two tools (`feeds_status`, `feeds_check`) and degrad
 
 The runner is the single source of truth for the queue; adapters choose whether they also consume the push callback.
 
+## How manifests are registered with a session
+
+There is no per-session registration — manifests are discovered at runner boot. `AGENT_FEEDS_PATH` overrides everything; otherwise the nearest `.agents/feeds/` above the working directory loads as **project scope** (entries must be `optional: true` — a repo offers feeds, nothing runs until `feeds_subscribe`), and the user's `$XDG_CONFIG_HOME/agent-feeds/feeds/` loads as user scope. Schema errors and duplicate names across scopes fail the load and name the offending file.
+
 ## The control server
 
 Out-of-process consumers (hook scripts, sidecars) cannot reach into the MCP server's memory, so the MCP server runs a loopback-only HTTP control server and records its URL in a well-known state file (`$XDG_CACHE_HOME/agent-feeds/agent-feeds.json`). Endpoints: `GET /status`, `POST /drain`, `POST /drain/<name>`.

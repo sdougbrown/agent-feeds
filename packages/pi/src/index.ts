@@ -104,7 +104,10 @@ interface FeedsState {
 
   pi.on('session_start', async (event: { sessionId?: string }) => {
     try {
-      const entries = await loadManifests(discoverManifestPaths(process.env))
+      const { paths, projectPath } = discoverManifestPaths(process.env, process.cwd())
+      const entries = await loadManifests(paths, {
+        projectPaths: projectPath ? [projectPath] : [],
+      })
       if (entries.length === 0) {
         if (!state.warnedEmpty) {
           state.warnedEmpty = true

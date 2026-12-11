@@ -31,7 +31,7 @@ docs/                architecture, manifests reference, adapters
 
 ## Quick start
 
-1. Write a manifest at `$XDG_CONFIG_HOME/agent-feeds/feeds/feeds.json`:
+1. Write a manifest. For a per-project opt-in, commit `.agents/feeds/feeds.json` at the repo root (entries must be `optional: true` — the model subscribes to them with `feeds_subscribe`). For always-on personal feeds, use `$XDG_CONFIG_HOME/agent-feeds/feeds/feeds.json`:
 
 ```json
 {

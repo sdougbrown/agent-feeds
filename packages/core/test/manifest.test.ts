@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'bun:test'
+import fs from 'node:fs'
+import path from 'node:path'
 
-import { discoverManifestPaths, ManifestError, parseManifest } from '../src/manifest.js'
+import {
+  discoverManifestPaths,
+  loadManifests,
+  ManifestError,
+  nearestAgentsFeeds,
+  parseManifest,
+} from '../src/manifest.js'
 
 const valid = JSON.stringify({
   version: 1,
@@ -169,25 +177,118 @@ describe('parseManifest', () => {
 })
 
 describe('discoverManifestPaths', () => {
-  it('honors AGENT_FEEDS_PATH and the default XDG directory', () => {
-    const paths = discoverManifestPaths({
-      AGENT_FEEDS_PATH: '/a:/b',
-      XDG_CONFIG_HOME: '/xdg',
-    })
-    expect(paths).toEqual(['/a', '/b', '/xdg/agent-feeds/feeds'])
+  it('honors AGENT_FEEDS_PATH, the nearest .agents/feeds, and the default XDG directory', () => {
+    const root = path.join('/tmp', `agent-feeds-walk-${Date.now()}`)
+    const project = path.join(root, '.agents', 'feeds')
+    fs.mkdirSync(project, { recursive: true })
+    try {
+      const { paths, projectPath } = discoverManifestPaths(
+        { AGENT_FEEDS_PATH: '/a:/b', XDG_CONFIG_HOME: '/xdg' },
+        path.join(root, 'deep', 'nested'),
+      )
+      expect(paths).toEqual(['/a', '/b', project, '/xdg/agent-feeds/feeds'])
+      expect(projectPath).toBe(project)
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
   })
 
-  it('skips the default directory when AGENT_FEEDS_DEFAULTS=false', () => {
-    const paths = discoverManifestPaths({
-      AGENT_FEEDS_PATH: '/a',
-      XDG_CONFIG_HOME: '/xdg',
-      AGENT_FEEDS_DEFAULTS: 'false',
-    })
+  it('nearest .agents/feeds wins over ancestors', () => {
+    const outer = path.join('/tmp', `agent-feeds-walk-outer-${Date.now()}`)
+    const inner = path.join(outer, 'pkg', '.agents', 'feeds')
+    fs.mkdirSync(inner, { recursive: true })
+    try {
+      expect(nearestAgentsFeeds(path.join(outer, 'pkg', 'src'))).toBe(inner)
+    } finally {
+      fs.rmSync(outer, { recursive: true, force: true })
+    }
+  })
+
+  it('returns null with no .agents/feeds anywhere up the tree', () => {
+    // /tmp has none; the walk from a fresh dir under it finds nothing before root.
+    expect(nearestAgentsFeeds('/tmp')).toBeNull()
+  })
+
+  it('projectPath is null when the tree has none and defaults are off', () => {
+    const { paths, projectPath } = discoverManifestPaths(
+      { AGENT_FEEDS_PATH: '/a', XDG_CONFIG_HOME: '/xdg', AGENT_FEEDS_DEFAULTS: 'false' },
+      '/tmp',
+    )
     expect(paths).toEqual(['/a'])
+    expect(projectPath).toBeNull()
   })
 
   it('falls back to ~/.config when XDG_CONFIG_HOME is unset', () => {
-    const paths = discoverManifestPaths({ AGENT_FEEDS_PATH: '' })
+    const { paths } = discoverManifestPaths({ AGENT_FEEDS_PATH: '' }, '/tmp')
     expect(paths.at(-1)).toMatch(/agent-feeds\/feeds$/)
+  })
+})
+
+describe('project-scope opt-in rule', () => {
+  const dir = path.join('/tmp', `agent-feeds-scope-${Date.now()}`)
+
+  it('rejects a mandatory feed loaded from project scope', async () => {
+    const project = path.join(dir, 'proj', '.agents', 'feeds')
+    fs.mkdirSync(project, { recursive: true })
+    const file = path.join(project, 'feeds.json')
+    fs.writeFileSync(
+      file,
+      JSON.stringify({ version: 1, feeds: { forced: { command: ['x'] } } }),
+    )
+    try {
+      const error = await loadManifests([project], { projectPaths: [project] }).then(
+        () => null,
+        (e: unknown) => e as Error,
+      )
+      expect(error).not.toBeNull()
+      expect(error!.message).toContain('project-scope feeds must declare "optional": true')
+      expect(error!.message).toContain(file)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('accepts an optional feed from project scope', async () => {
+    const project = path.join(dir, 'proj', '.agents', 'feeds')
+    fs.mkdirSync(project, { recursive: true })
+    const file = path.join(project, 'feeds.json')
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        version: 1,
+        feeds: {
+          offered: {
+            command: ['x'],
+            optional: true,
+            scope: { url: { type: 'string' } },
+          },
+        },
+      }),
+    )
+    try {
+      const entries = await loadManifests([project], { projectPaths: [project] })
+      expect(entries).toHaveLength(1)
+      expect(entries[0]!.optional).toBe(true)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('the same mandatory feed is fine from user scope', async () => {
+    const user = path.join(dir, 'user-feeds')
+    fs.mkdirSync(user, { recursive: true })
+    const file = path.join(user, 'feeds.json')
+    fs.writeFileSync(
+      file,
+      JSON.stringify({ version: 1, feeds: { always: { command: ['x'] } } }),
+    )
+    try {
+      // No projectPaths: user scope, mandatory allowed.
+      const entries = await loadManifests([file])
+      expect(entries[0]!.name).toBe('always')
+      expect(entries[0]!.optional).toBe(false)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
   })
 })
