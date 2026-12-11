@@ -14,6 +14,78 @@ export class FilterError extends Error {
   }
 }
 
+/** Default cap on the JSON decision state sent to a question-filter decider (poo #588). */
+export const DECIDER_STATE_MAX_BYTES = 16 * 1024
+
+/** The nested state a question-filter decider reads: poo #588's shape. */
+export type DeciderState = {
+  feed: string
+  from?: string
+  text: string
+  data?: Record<string, unknown>
+  truncated?: boolean
+}
+
+/**
+ * Build the decider state for one record: `{feed, from, text, data}` where
+ * `data` carries only the filter's allowlisted top-level keys (an omitted or
+ * empty allowlist sends none). The whole state is capped at `maxBytes` —
+ * oversized state is shortened and still screened, marked `truncated: true`
+ * so the decider knows it read a partial record. Truncation drops fields or
+ * shortens string values; it never cuts the serialized JSON mid-object.
+ */
+export function buildDeciderState(
+  record: FeedRecord,
+  allowlist: string[] | undefined,
+  maxBytes = DECIDER_STATE_MAX_BYTES,
+): DeciderState {
+  let data: Record<string, unknown> | undefined
+  if (record.data && allowlist && allowlist.length > 0) {
+    data = {}
+    for (const key of allowlist) {
+      if (key in record.data) data[key] = record.data[key]
+    }
+  }
+
+  const state: DeciderState = {
+    feed: record.feed,
+    ...(record.from ? { from: record.from } : {}),
+    text: record.text,
+    ...(data && Object.keys(data).length > 0 ? { data } : {}),
+  }
+
+  if (Buffer.byteLength(JSON.stringify(state), 'utf8') <= maxBytes) return state
+
+  // Over cap: shorten and mark. Drop data fields first, then shorten string
+  // values, so the state stays a valid JSON object throughout.
+  let truncated = false
+  if (data) {
+    for (const key of Object.keys(data)) {
+      delete data[key]
+      truncated = true
+      if (Buffer.byteLength(JSON.stringify(state), 'utf8') <= maxBytes) {
+        return { ...state, truncated }
+      }
+    }
+    // Even the empty object was over cap; drop data entirely.
+    delete (state as { data?: Record<string, unknown> }).data
+    truncated = true
+    if (Buffer.byteLength(JSON.stringify(state), 'utf8') <= maxBytes) {
+      return { ...state, truncated }
+    }
+  }
+
+  // Shorten the text itself, reserving room for the marker.
+  const marker = '…'
+  let text = state.text
+  while (text.length > 0 &&
+         Buffer.byteLength(JSON.stringify({ ...state, text, truncated }), 'utf8') > maxBytes) {
+    text = text.slice(0, Math.max(0, Math.floor(text.length / 2))) + marker
+    truncated = true
+  }
+  return { ...state, text, truncated }
+}
+
 /**
  * Run a command filter over one source record. The source JSON record is
  * written to the filter's stdin; the filter writes JSON record objects to
@@ -128,8 +200,13 @@ export async function runCommandFilter(
     if (Buffer.byteLength(obj.text, 'utf8') > MAX_RECORD_BYTES) {
       throw new FilterError(`filter record exceeds ${MAX_RECORD_BYTES} bytes`)
     }
+    if (obj.data !== undefined &&
+        (typeof obj.data !== 'object' || obj.data === null || Array.isArray(obj.data))) {
+      throw new FilterError('filter record "data" must be a JSON object')
+    }
     const outRecord: FeedRecord = { feed: record.feed, text: obj.text }
     if (typeof obj.from === 'string' && obj.from !== '') outRecord.from = obj.from
+    if (obj.data !== undefined) outRecord.data = obj.data as Record<string, unknown>
     out.push(outRecord)
   }
   return out

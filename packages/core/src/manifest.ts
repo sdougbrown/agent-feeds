@@ -304,6 +304,7 @@ function validateEntry(name: string, raw: RawFeedEntry, source: string): FeedEnt
     'filter',
     'optional',
     'scope',
+    'delivery',
   ])
   for (const key of Object.keys(raw)) {
     if (!allowed.has(key)) {
@@ -342,6 +343,17 @@ function validateEntry(name: string, raw: RawFeedEntry, source: string): FeedEnt
   }
 
   const scope = validateScope(name, raw.scope, optional, source)
+
+  let delivery: 'steer' | 'followUp' | undefined
+  if (raw.delivery !== undefined) {
+    if (raw.delivery !== 'steer' && raw.delivery !== 'followUp') {
+      throw new ManifestError(
+        `feed "${name}": "delivery" must be "steer" or "followUp"`,
+        source,
+      )
+    }
+    delivery = raw.delivery
+  }
 
   for (const [key, value] of Object.entries(env)) {
     if (value.startsWith('scope:')) {
@@ -389,6 +401,7 @@ function validateEntry(name: string, raw: RawFeedEntry, source: string): FeedEnt
     maxPending,
     filter,
     optional,
+    delivery,
     scope,
     source,
   }
@@ -460,7 +473,7 @@ function validateFilter(name: string, filter: unknown, source: string): FilterSp
     throw new ManifestError(`feed "${name}": "filter" must be an object`, source)
   }
   const f = filter as Record<string, unknown>
-  const allowed = new Set(['question', 'min_no_probability', 'command'])
+  const allowed = new Set(['question', 'min_no_probability', 'command', 'data'])
   for (const key of Object.keys(f)) {
     if (!allowed.has(key)) {
       throw new ManifestError(`feed "${name}": unknown filter field "${key}"`, source)
@@ -485,7 +498,17 @@ function validateFilter(name: string, filter: unknown, source: string): FilterSp
         source,
       )
     }
-    return { question: f.question, minNoProbability: min }
+    let dataKeys: string[] | undefined
+    if (f.data !== undefined) {
+      if (!Array.isArray(f.data) || f.data.some((key: unknown) => typeof key !== 'string' || key === '')) {
+        throw new ManifestError(
+          `feed "${name}": filter "data" must be an array of non-empty strings`,
+          source,
+        )
+      }
+      dataKeys = f.data as string[]
+    }
+    return { question: f.question, minNoProbability: min, data: dataKeys }
   }
   if (
     !Array.isArray(f.command) ||

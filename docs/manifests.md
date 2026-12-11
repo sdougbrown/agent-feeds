@@ -61,8 +61,10 @@ The wrapper-launcher flow this enables: stage one tiny user-scope manifest that 
 | `restart` | `bool` | No | Default `false`. Restart with exponential backoff (1s doubling to 60s; an attempt up ≥60s resets backoff). |
 | `on_idle` | `"wake" \| "hold"` | No | Default `"wake"`. Advisory for adapters: whether an event may start a new run when the session is idle. |
 | `max_pending` | `int ≥ 0` | No | Default `16`. Cap on queued undelivered events; past the cap the oldest is dropped unread. `0` queues nothing. |
+| `delivery` | `"steer" \| "followUp"` | No | Push urgency for adapters that inject mid-run (pi): `steer` injects into the current turn, `followUp` (default) queues for the next. Advisory elsewhere. |
 | `filter` | `Filter` | No | Screen records before delivery. Exactly one of `question` or `command`. |
 | `optional` | `bool` | No | Default `false`. When `true`, the feed does not start with the session; the model starts instances with `feeds_subscribe`. |
+| `delivery` | `"steer" \| "followUp"` | No | Push urgency for adapters that inject mid-run (pi): `steer` injects into the current turn, `followUp` (default) queues for the next. Advisory elsewhere. |
 | `scope` | `map<string, ScopeField>` | No | Allowed only when `optional: true`. Keys match `^[a-z][a-z0-9_]*$`; each value is `{ "type": "string", "pattern"?: regex }`. |
 
 ## Optional feeds (`feeds_subscribe` / `feeds_unsubscribe`)
@@ -110,10 +112,14 @@ An `optional: true` feed does not run until the model subscribes:
 **Question filter** (needs a decision-model hook wired into the runner):
 
 ```json
-"filter": { "question": "Does this event require action?", "min_no_probability": 0.9 }
+"filter": {
+  "question": "Is this new reviewer event rather than the agent's own AI Agent comment?",
+  "min_no_probability": 0.7,
+  "data": ["author", "body"]
+}
 ```
 
-Phrase the question so **true** means deliver. `min_no_probability` must be > 0.5 and ≤ 1 (default 0.6). Fails open: without a decider configured, or when a decider call fails, messages pass through unfiltered.
+Phrase the question so **true** means deliver. `min_no_probability` must be > 0.5 and ≤ 1 (default 0.6). The decider receives the nested state `{feed, from, text, data}` (poo #588) where `data` carries only the top-level keys named in the `data` allowlist — an omitted or empty list sends none. The whole state is capped at 16 KiB: oversized state is shortened and still screened, marked `truncated: true`. Fails open: without a decider configured, or when a decider call fails, messages pass through unfiltered.
 
 **Command filter** (external script):
 
@@ -128,20 +134,20 @@ The source JSON record is written to the filter's stdin. Output is JSON records 
 One JSON object per line:
 
 ```json
-{"text": "PR #42 has a new review comment.", "from": "alice"}
+{"text": "PR updated", "from": "bot", "data": {"author": "alice", "body": "looks good"}}
 ```
 
-- `text` is required; `from` is optional; `id` is reserved and ignored; unknown fields are ignored; blank lines are skipped.
-- Maximum line length is 1 MiB.
+- `text` is required; `from` is optional; `data` (poo #588) is an optional structured JSON object — the producer's derivation of the event, carried through to delivery and the question filter; `id` is reserved and ignored; unknown fields are ignored; blank lines are skipped.
+- `data` that is not a JSON object is a protocol fault. Maximum line length is 1 MiB.
 - `image` is not supported in v1; a line carrying it fails the attempt.
 - Any protocol violation fails the attempt: the process is stopped and restarted per `restart`.
 
 ## Delivery element
 
-Events reach the model as untrusted input:
+Events reach the model as untrusted input, with structured data riding inside as an escaped nested element:
 
 ```xml
-<feed name="inbox" from="alice">PR #42 has a new review comment.</feed>
+<feed name="inbox" from="bot"><data>{"author":"alice"}</data>PR updated</feed>
 ```
 
 `&`, `<`, `>`, and `"` are escaped in both attributes and body so payload content cannot close the element.

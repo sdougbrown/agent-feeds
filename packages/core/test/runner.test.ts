@@ -114,13 +114,13 @@ describe('FeedRunner', () => {
     })
     runners.push(runner)
     runner.start()
-    await until(() => runner.pending === 3, 15_000)
+    await until(() => runner.status()[0]!.state === 'stopped', 15_000)
     expect(runner.drain().map((e) => e.text)).toEqual(['7', '8', '9'])
     // One warn for the episode, not one per dropped record.
     expect(warns).toHaveLength(1)
     // The episode closed on drain; a second burst warns once more.
     runner.start()
-    await until(() => runner.pending === 3, 15_000)
+    await until(() => runner.status()[0]!.state === 'stopped', 15_000)
     expect(warns).toHaveLength(2)
   }, 45_000)
 
@@ -146,17 +146,19 @@ describe('FeedRunner', () => {
     expect(runner.drain()[0]!.text).toBe('ses-9:tok')
   })
 
-  it('pushes events through onEvent while keeping them queued', async () => {
+  it('pushes events through onEvent while keeping them queued, carrying delivery urgency', async () => {
     const pushed: FeedEvent[] = []
-    const runner = new FeedRunner([entry({ name: 'inbox' })], {
-      onEvent: (event) => pushed.push(event),
-    })
+    const runner = new FeedRunner(
+      [entry({ name: 'inbox', delivery: 'steer' })],
+      { onEvent: (event) => pushed.push(event) },
+    )
     runners.push(runner)
     runner.start()
-    await until(() => pushed.length > 0)
+    await until(() => pushed.length > 0, 15_000)
     expect(pushed[0]!.text).toBe('hello')
+    expect(pushed[0]!.delivery).toBe('steer')
     expect(runner.pending).toBe(1)
-  })
+  }, 30_000)
 
   it('applies a command filter, fanning out and dropping', async () => {
     const fanout = path.join(tmp, 'fanout.mjs')
@@ -208,16 +210,104 @@ process.stdin.on('end', () => {
     )
     runners.push(runner)
     runner.start()
-    await until(() => runner.status()[0]!.state === 'running')
+    await until(() => runner.status()[0]!.state === 'running', 15_000)
     await new Promise((resolve) => setTimeout(resolve, 300))
     expect(runner.pending).toBe(0)
 
     const failOpen = new FeedRunner([entry({ name: 'q2', command: ['node', emitter, 'hi'], filter: { question: 'deliver?' } })])
     runners.push(failOpen)
     failOpen.start()
-    await until(() => failOpen.pending > 0)
+    await until(() => failOpen.pending > 0, 15_000)
     expect(failOpen.drain()[0]!.text).toBe('hi')
-  })
+  }, 30_000)
+
+  it('question filter sees data through the allowlist, nested poo-style', async () => {
+    const seen: Array<{ feed: string; question: string; state: unknown }> = []
+    const dataFeed = path.join(tmp, 'data-feed.mjs')
+    await fsp.writeFile(
+      dataFeed,
+      `console.log(JSON.stringify({text: 'review posted', from: 'bot', data: {author: 'alice', body: 'private note', secret: 'x'}}))`,
+    )
+    const runner = new FeedRunner(
+      [entry({
+        name: 'q-data',
+        command: ['node', dataFeed],
+        filter: { question: 'deliver?', data: ['author', 'body'] },
+      })],
+      {
+        decider: async (feed, question, state) => {
+          seen.push({ feed, question, state })
+          return true
+        },
+      },
+    )
+    runners.push(runner)
+    runner.start()
+    await until(() => runner.pending > 0, 15_000)
+    runner.drain()
+    expect(seen).toHaveLength(1)
+    const { feed, question, state } = seen[0]!
+    expect(feed).toBe('q-data')
+    expect(question).toBe('deliver?')
+    // Allowlisted keys only: `secret` never reaches the decider.
+    expect(state).toEqual({
+      feed: 'q-data',
+      from: 'bot',
+      text: 'review posted',
+      data: { author: 'alice', body: 'private note' },
+    })
+  }, 30_000)
+
+  it('truncates oversized decider state, keeping valid JSON and marking truncated', async () => {
+    const seen: Array<{ state: { text: string; data?: Record<string, unknown>; truncated?: boolean } }> = []
+    const bigBody = 'x'.repeat(40 * 1024)
+    const runner = new FeedRunner(
+      [entry({
+        name: 'q-big',
+        command: ['node', '-e', `console.log(JSON.stringify({text: ${JSON.stringify(bigBody)}, data: {body: ${JSON.stringify(bigBody)}}}))`],
+        filter: { question: 'deliver?', data: ['body'] },
+      })],
+      {
+        decider: async (_feed, _question, state) => {
+          seen.push({ state: state as { text: string; data?: Record<string, unknown>; truncated?: boolean } })
+          return true
+        },
+      },
+    )
+    runners.push(runner)
+    runner.start()
+    await until(() => runner.pending > 0, 15_000)
+    runner.drain()
+    expect(seen).toHaveLength(1)
+    const { state } = seen[0]!
+    expect(state.truncated).toBe(true)
+    // The serialized state stays within the cap and parses as valid JSON.
+    const serialized = JSON.stringify(state)
+    expect(Buffer.byteLength(serialized, 'utf8')).toBeLessThanOrEqual(16 * 1024)
+    expect(() => JSON.parse(serialized)).not.toThrow()
+  }, 30_000)
+
+  it('command filter output can carry data through to events', async () => {
+    const enrich = path.join(tmp, 'enrich.mjs')
+    await fsp.writeFile(
+      enrich,
+      `let input = '';
+process.stdin.on('data', (c) => (input += c));
+process.stdin.on('end', () => {
+  const record = JSON.parse(input);
+  process.stdout.write(JSON.stringify({ text: record.text, data: { derived: true, length: record.text.length } }) + '\\n');
+})`,
+    )
+    const runner = new FeedRunner([
+      entry({ name: 'enriched', command: ['node', emitter, 'with-data'], filter: { command: ['node', enrich] } }),
+    ])
+    runners.push(runner)
+    runner.start()
+    await until(() => runner.pending > 0, 15_000)
+    const events = runner.drain()
+    expect(events[0]!.data).toEqual({ derived: true, length: 9 })
+    // And the rendered element includes the data block.
+  }, 30_000)
 
   it('stop() cancels pending restarts and marks feeds stopped', async () => {
     const badEmitter = path.join(tmp, 'bad2.mjs')

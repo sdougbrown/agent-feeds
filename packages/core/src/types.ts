@@ -20,6 +20,11 @@ export interface FilterSpec {
   minNoProbability?: number
   /** Command filter: external process that transforms or drops records. */
   command?: string[]
+  /**
+   * Question-filter allowlist (poo #588): top-level keys of the record's
+   * `data` the decider may see. Omitted or empty sends none.
+   */
+  data?: string[]
 }
 
 /** A feed entry exactly as written in a manifest file (snake_case keys). */
@@ -33,6 +38,7 @@ export interface RawFeedEntry {
   filter?: unknown
   optional?: unknown
   scope?: unknown
+  delivery?: unknown
   [key: string]: unknown
 }
 
@@ -62,6 +68,12 @@ export interface FeedEntry {
   filter?: FilterSpec
   /** When true, the feed starts only via a subscribe call. */
   optional: boolean
+  /**
+   * Push urgency for adapters that inject mid-run (pi): `steer` injects into
+   * the current turn, `followUp` queues for the next. Advisory elsewhere —
+   * prompt-boundary harnesses deliver on the next prompt either way.
+   */
+  delivery?: Delivery
   /** Declared scope schema; present only on optional feeds. */
   scope?: Record<string, ScopeField>
   /** File (or `command:` source) the entry was loaded from. */
@@ -73,12 +85,18 @@ export interface FeedRecord {
   feed: string
   text: string
   from?: string
+  /** Structured side channel (poo #588): the producer's derivation of the event. */
+  data?: Record<string, unknown>
 }
 
 /** A record that has passed filtering and entered the delivery queue. */
 export interface FeedEvent extends FeedRecord {
   receivedAt: string
+  /** Push urgency carried from the feed entry; poll delivery ignores it. */
+  delivery?: Delivery
 }
+
+export type Delivery = 'steer' | 'followUp'
 
 export type FeedState =
   | 'starting'
@@ -112,7 +130,7 @@ export interface EnvResolutionContext {
 export type QuestionDecider = (
   feed: string,
   question: string,
-  record: FeedRecord,
+  state: { feed: string; from?: string; text: string; data?: Record<string, unknown> },
 ) => Promise<boolean | null>
 
 export interface RunnerLogger {

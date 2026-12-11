@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 
 import { benignEnv, resolveEnv } from './env.js'
-import { runCommandFilter } from './filter.js'
+import { runCommandFilter, buildDeciderState } from './filter.js'
 import { BoundedQueue } from './queue.js'
 import { parseMessageLine, ProtocolError } from './protocol.js'
 import type {
@@ -490,10 +490,11 @@ export class FeedRunner {
           })
         }
       } else {
+        const state = buildDeciderState(record, filter.data)
         const answer = await this.options.decider(
           instance.entry.name,
           filter.question,
-          record,
+          state,
         ).catch((error) => {
           // Episode rule: one warn per instance until a call succeeds, so a
           // failing decider does not announce itself per record.
@@ -521,6 +522,7 @@ export class FeedRunner {
       const delivered = instance.queue.push({
         ...filtered,
         receivedAt: new Date().toISOString(),
+        ...(instance.entry.delivery ? { delivery: instance.entry.delivery } : {}),
       })
       if (!delivered) {
         instance.droppedCount += 1

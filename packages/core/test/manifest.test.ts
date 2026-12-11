@@ -174,6 +174,20 @@ describe('parseManifest', () => {
     const bad = JSON.stringify({ version: 1, feeds: { a: { command: ['x'], optional: 'yes' } } })
     expect(() => parseManifest(bad, 'f.json')).toThrow(/"optional"/)
   })
+
+  it('validates the delivery field', () => {
+    const good = JSON.stringify({
+      version: 1,
+      feeds: { a: { command: ['x'], delivery: 'steer' } },
+    })
+    expect(parseManifest(good, 'f.json')[0]!.delivery).toBe('steer')
+
+    const omitted = parseManifest('{"version":1,"feeds":{"a":{"command":["x"]}}}', 'f.json')
+    expect(omitted[0]!.delivery).toBeUndefined()
+
+    const bad = JSON.stringify({ version: 1, feeds: { a: { command: ['x'], delivery: 'urgent' } } })
+    expect(() => parseManifest(bad, 'f.json')).toThrow(/"delivery" must be "steer" or "followUp"/)
+  })
 })
 
 describe('discoverManifestPaths', () => {

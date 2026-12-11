@@ -36,12 +36,32 @@ describe('parseMessageLine', () => {
   it('rejects images in v1', () => {
     expect(() => parseMessageLine('{"image":{"path":"a.png"}}', 'f')).toThrow(/not supported/)
   })
+
+  it('accepts a structured data object (poo #588)', () => {
+    const record = parseMessageLine(
+      '{"text":"PR updated","from":"bot","data":{"author":"alice","body":"looks good"}}',
+      'f',
+    )
+    expect(record.data).toEqual({ author: 'alice', body: 'looks good' })
+  })
+
+  it('rejects non-object data', () => {
+    expect(() => parseMessageLine('{"text":"x","data":[1,2]}', 'f')).toThrow(/"data" must be a JSON object/)
+    expect(() => parseMessageLine('{"text":"x","data":"nope"}', 'f')).toThrow(/"data" must be a JSON object/)
+  })
 })
 
 describe('renderFeedElement', () => {
-  it('escapes payload content', () => {
-    const xml = renderFeedElement({ feed: 'inbox', text: 'a <b> & "c"', from: 'x&y' })
-    expect(xml).toBe('<feed name="inbox" from="x&amp;y">a &lt;b&gt; &amp; &quot;c&quot;</feed>')
+  it('escapes payload content and carries structured data', () => {
+    const xml = renderFeedElement({
+      feed: 'inbox',
+      text: 'a <b>',
+      from: 'x&y',
+      data: { author: 'ali"ce', body: 'line<1>' },
+    })
+    expect(xml).toBe(
+      '<feed name="inbox" from="x&amp;y"><data>{&quot;author&quot;:&quot;ali\\&quot;ce&quot;,&quot;body&quot;:&quot;line&lt;1&gt;&quot;}</data>a &lt;b&gt;</feed>',
+    )
   })
 
   it('omits from when absent', () => {
