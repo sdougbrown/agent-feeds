@@ -1,0 +1,30 @@
+{
+  "name": "agent-feeds",
+  "owner": {
+    "name": "Doug Brown"
+  },
+  "plugins": [
+    {
+      "name": "agent-feeds",
+      "source": "./marketplace/plugins/agent-feeds",
+      "displayName": "Agent Feeds",
+      "description": "Subscribe your agent session to external event sources: manifest-driven feeds that push asynchronous events into your runs.",
+      "version": "0.1.0",
+      "author": {
+        "name": "Doug Brown",
+        "url": "https://github.com/sdougbrown"
+      },
+      "homepage": "https://github.com/sdougbrown/agent-feeds",
+      "repository": "https://github.com/sdougbrown/agent-feeds",
+      "license": "MIT",
+      "keywords": [
+        "agents",
+        "events",
+        "feeds",
+        "mcp",
+        "orchestration"
+      ],
+      "category": "Productivity"
+    }
+  ]
+}
