@@ -362,12 +362,24 @@ export class FeedRunner {
     }
   }
 
-  /** Return drained events to their original queues without broadcasting across scopes. */
+  /** Name-only events need exactly one matching queue. Reject ambiguity before changing any queue. */
   requeue(events: FeedEvent[]): void {
-    for (const instance of this.instances.values()) {
-      const mine = events.filter((e) => (e.instanceId ?? e.feed) === instance.id)
-      this.prepend(instance, mine)
+    const batches = new Map<FeedInstance, FeedEvent[]>()
+    for (const event of events) {
+      let instance = this.instances.get(event.instanceId ?? event.feed)
+      if (!instance && event.instanceId === undefined) {
+        for (const candidate of this.instances.values()) {
+          if (candidate.entry.name !== event.feed) continue
+          if (instance) throw new Error(`ambiguous feed "${event.feed}": requeue requires instanceId`)
+          instance = candidate
+        }
+      }
+      if (!instance || instance.entry.name !== event.feed) continue
+      const batch = batches.get(instance)
+      if (batch) batch.push(event)
+      else batches.set(instance, [event])
     }
+    for (const [instance, batch] of batches) this.prepend(instance, batch)
   }
 
   private validateScope(
