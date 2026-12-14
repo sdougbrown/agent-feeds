@@ -32,7 +32,7 @@ Every harness gets the same two tools (`feeds_status`, `feeds_check`) and degrad
 
 1. **Poll (everywhere):** the model calls `feeds_check`, which drains the queue and returns `<feed name="..." from="...">` elements.
 2. **Hook injection (Claude Code):** SessionStart / UserPromptSubmit hooks POST the control server's `/drain` and return the events as `additionalContext`.
-3. **Push (pi, Antigravity sidecar):** events are injected into the session the moment they arrive.
+3. **Push (Claude Code, pi, Antigravity sidecar):** the adapter sends events to the running session.
 
 The runner is the single source of truth for the queue; adapters choose whether they also consume the push callback.
 
@@ -57,5 +57,7 @@ Harnesses whose hooks cannot inject context (Codex) write drained events to a sp
 
 ## Design decisions
 
-- **`on_idle: wake` is a real delivery path, driven live for Claude Code.** The plugin wakes an open-but-idle session itself — no broker needed. The recipe: hooks carry the session id (stdin) and a parent-chain proof of same-harness ancestry; the control server binds, guards its drains by session, and records the busy heartbeat (`UserPromptSubmit`/tool hooks set busy, the `Stop` hook clears it); the MCP server's wake loop fires when events are queued and the session is not busy — `claude --resume <sessionId> -p "<rendered events>"` (Claude Code) or `codex exec resume <sessionId> "<events>"` (Codex) continues the session with the events as the waking turn. Always-on once configured: a `wake` command template per harness in `~/.config/agent-feeds/config.json`. Codex is best-effort: its hook surface has no verified `Stop` event, so busy clears only via the staleness backstop (5 min). Wake is exactly the mechanism avenor's broker uses for its own sessions — held stdin for spawned processes, resume for persisted ones — minus the broker.
+- **Claude Code push** uses the [live session](adapters.md#claude-code). The MCP server uses `CLAUDE_CODE_SESSION_ID` to publish only the session file. The plugin long-polls `POST /poll` with that ID. Only a wake feed can release a batch. The runner reserves the batch so a concurrent prompt or tool cannot drain it again.
+- **Delivery receipt:** the plugin reports acceptance through `POST /settle`. Refusal or a missing receipt after 30 seconds returns inputs to their original bounded queues. A lost receipt can cause a repeat delivery.
+- **Command wake** remains available for Codex. It uses the hook heartbeat rather than Claude's turn callbacks.
 - **No `until_job` end condition, ever.** It binds to poo's job system, which other harnesses lack. `once` (stop after first delivered input) covers the self-terminating case; for "stop when the work is done," the model unsubscribes itself — it has the context a job reference was only approximating.

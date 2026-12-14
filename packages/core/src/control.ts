@@ -1,11 +1,13 @@
 import { promises as fs } from 'node:fs'
 import { execFile } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 
 import type { FeedEvent, FeedStatusRow } from './types.js'
 import type { FeedRunner } from './runner.js'
+import { renderFeedElement } from './protocol.js'
 
 export const STATE_FILE_DIR = () => {
   const home = process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache')
@@ -32,6 +34,7 @@ export interface ControlServerHandle {
 
 export interface ControlStateFile {
   url: string
+  live?: boolean
   pid: number
   startedAt: string
   /** Set once the server adopts a session; null until a hook claims it. */
@@ -110,13 +113,17 @@ async function parentPid(pid: number): Promise<number | null> {
 
 export async function startControlServer(
   runner: FeedRunner,
-  options: { stateFile?: string } = {},
+  options: { stateFile?: string; session?: { id: string; live: boolean } } = {},
 ): Promise<ControlServerHandle> {
-  const ancestors = await collectAncestors()
+  const session = options.session
+  const ancestors = session ? new Set<number>() : await collectAncestors()
 
-  let binding: SessionBinding | null = null
+  let binding: SessionBinding | null = session
+    ? { sessionId: session.id, busy: false, updatedAt: new Date().toISOString() }
+    : null
   let sessionFile: string | null = null
 
+  let published: Promise<void> = Promise.resolve()
   const bindSession = (sessionId: string | null) => {
     binding = {
       sessionId: sessionId ?? '',
@@ -124,11 +131,7 @@ export async function startControlServer(
       updatedAt: new Date().toISOString(),
     }
     if (sessionId !== null) {
-      sessionFile = stateFileFor(sessionId)
-      const sessionState: ControlStateFile = { ...state, sessionId }
-      void fs.writeFile(sessionFile, JSON.stringify(sessionState, null, 2) + '\n', {
-        mode: 0o600,
-      }).catch(() => {})
+      upgradeSession(sessionId)
     }
     return binding
   }
@@ -137,7 +140,7 @@ export async function startControlServer(
     binding!.sessionId = sessionId
     sessionFile = stateFileFor(sessionId)
     const sessionState: ControlStateFile = { ...state, sessionId }
-    void fs.writeFile(sessionFile, JSON.stringify(sessionState, null, 2) + '\n', {
+    published = fs.writeFile(sessionFile, JSON.stringify(sessionState, null, 2) + '\n', {
       mode: 0o600,
     }).catch(() => {})
   }
@@ -164,11 +167,53 @@ export async function startControlServer(
     return claimed.some((p) => ancestors.has(p))
   }
 
+  let polling = false
+  let lastAccepted: string | undefined
+  let pending: { id: string; restore(): void; timer: NodeJS.Timeout } | undefined
+  const shutdown = new AbortController()
   const server = http.createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1')
     const respond = (status: number, requestBody: unknown) => {
       res.writeHead(status, { 'content-type': 'application/json' })
       res.end(JSON.stringify(requestBody))
+    }
+    if (session?.live && req.method === 'POST' && (url.pathname === '/poll' || url.pathname === '/settle')) {
+      void body(req).then(async payload => {
+        if (payload.sessionId !== session.id) return respond(403, {})
+        if (url.pathname === '/settle') {
+          if (lastAccepted && payload.id === lastAccepted && payload.accepted === true) return respond(200, {})
+          if (!pending || pending.id !== payload.id) return respond(409, {})
+          clearTimeout(pending.timer)
+          if (payload.accepted === true) lastAccepted = pending.id
+          else pending.restore()
+          pending = undefined
+          return respond(200, {})
+        }
+        if (polling || pending) return respond(409, {})
+        polling = true
+        const closed = new AbortController()
+        res.once('close', () => closed.abort())
+        try {
+          const signal = AbortSignal.any([shutdown.signal, closed.signal, AbortSignal.timeout(2000)])
+          const batch = await runner.takeWake(signal)
+          if (!batch) return respond(200, {})
+          if (shutdown.signal.aborted) {
+            batch.restore()
+            return respond(200, {})
+          }
+          const id = randomUUID()
+          const timer = setTimeout(() => {
+            if (pending?.id !== id) return
+            pending = undefined
+            batch.restore()
+          }, 30_000)
+          pending = { id, timer, restore: batch.restore }
+          respond(200, { id, text: batch.events.map(renderFeedElement).join('\n') })
+        } finally {
+          polling = false
+        }
+      }).catch(() => respond(500, {}))
+      return
     }
     if (req.method === 'GET' && url.pathname === '/status') {
       const rows: FeedStatusRow[] = runner.status()
@@ -209,7 +254,7 @@ export async function startControlServer(
         }
         binding.updatedAt = new Date().toISOString()
         const events: FeedEvent[] = drainMatch[1] ? runner.drainFeed(drainMatch[1]) : runner.drain()
-        respond(200, { events })
+        void published.then(() => respond(200, { events }))
       })
       return
     }
@@ -241,14 +286,14 @@ export async function startControlServer(
         }
         binding.busy = payload.busy === true
         binding.updatedAt = new Date().toISOString()
-        respond(200, { ok: true })
+        void published.then(() => respond(200, { ok: true }))
       })
       return
     }
     respond(404, { error: 'not found' })
   })
 
-  const stateFile = options.stateFile ?? STATE_FILE()
+  const stateFile = options.stateFile ?? (session ? stateFileFor(session.id) : STATE_FILE())
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject)
     server.listen(0, '127.0.0.1', () => resolve())
@@ -265,7 +310,8 @@ export async function startControlServer(
     url,
     pid: process.pid,
     startedAt: new Date().toISOString(),
-    sessionId: null,
+    sessionId: session?.id ?? null,
+    live: session?.live,
   }
   await fs.mkdir(path.dirname(stateFile), { recursive: true })
   await fs.writeFile(stateFile, JSON.stringify(state, null, 2) + '\n', { mode: 0o600 })
@@ -286,7 +332,15 @@ export async function startControlServer(
       }
     },
     close: async () => {
-      await fs.rm(stateFile, { force: true })
+      shutdown.abort()
+      if (pending) {
+        const batch = pending
+        pending = undefined
+        clearTimeout(batch.timer)
+        batch.restore()
+      }
+      await published
+      if ((await readControlState(stateFile))?.url === url) await fs.rm(stateFile, { force: true })
       if (sessionFile !== null) await fs.rm(sessionFile, { force: true })
       server.close()
     },

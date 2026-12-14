@@ -54,13 +54,14 @@ docs/                architecture, manifests reference, adapters
 { "mcpServers": { "agent-feeds": { "command": "npx", "args": ["-y", "@dougbots/agent-feeds-mcp"] } } }
 ```
 
-3. In a session, ask for `feeds_status` or call `feeds_check` to drain events. On Claude Code, events also arrive automatically as hook-injected context.
+3. In a session, ask for `feeds_status` or call `feeds_check` to drain events. Claude Code also injects events at prompt boundaries.
+4. For [live Claude Code push](docs/adapters.md#claude-code), set `{"wake":{"claude":true}}` in `~/.config/agent-feeds/config.json` and restart Claude Code.
 
 ## Harness support
 
 | Harness | Delivery | Mechanism |
 |---|---|---|
-| Claude Code | hook injection + poll | SessionStart/UserPromptSubmit hooks + MCP tools |
+| Claude Code | live push (opt-in), hook injection, poll | Submit a prompt when idle or append to the current turn |
 | Codex | poll (+ spooled hook drain) | MCP tools; hook output spools into the queue |
 | Antigravity | push + poll | feed-poller sidecar + MCP tools |
 | pi | push + poll | in-process extension (`sendUserMessage`) |

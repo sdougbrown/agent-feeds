@@ -4,7 +4,7 @@ One plugin directory, four harness manifest sets, one MCP server underneath:
 
 | Harness | Manifest | Delivery |
 |---|---|---|
-| Claude Code | `.claude-plugin/plugin.json` + `hooks/hooks.json` | MCP tools + hook-injected context |
+| Claude Code | `.claude-plugin/plugin.json` + `hooks/hooks.json` | MCP tools, hook context and opt-in live push |
 | Codex | `.codex-plugin/plugin.json` + `hooks/codex.json` | MCP tools + spooled hook delivery |
 | Antigravity | `.antigravity-plugin/plugin.json` + `mcp_config.json` + `sidecars/feed-poller/` | MCP tools + sidecar push |
 | pi / OpenCode | separate npm packages (`packages/pi`, `packages/opencode`) | in-process runner + push/poll tools |
@@ -41,7 +41,7 @@ Then enable the sidecar in `~/.gemini/config/config.json`:
 
 - `feeds_status` lists each feed with its state and queued count.
 - `feeds_check` returns any queued events as `<feed>` elements.
-- Claude Code: events queued between prompts arrive as hook context automatically.
+- Claude Code injects queued events at prompt boundaries. Set `{"wake":{"claude":true}}` in `~/.config/agent-feeds/config.json` and restart Claude to push into the open session. Legacy `wake.claude` command arrays enable push without executing the command.
 
 ## Known gaps (v0 scaffold)
 

@@ -60,7 +60,7 @@ The wrapper-launcher flow this enables: stage one tiny user-scope manifest that 
 | `env` | `map<string, string>` | No | Added on top of a benign allowlist (`HOME`, `PATH`, ...). See env values below. |
 | `restart` | `bool` | No | Default `false`. Restart with exponential backoff (1s doubling to 60s; an attempt up ≥60s resets backoff). |
 | `on_idle` | `"wake" \| "hold"` | No | Default `"wake"`. Advisory for adapters: whether an event may start a new run when the session is idle. |
-| `max_pending` | `int ≥ 0` | No | Default `16`. Cap on queued undelivered events; past the cap the oldest is dropped unread. `0` queues nothing. |
+| `max_pending` | `int ≥ 0` | No | Default `16` per feed instance. Overflow drops only that instance's oldest pending event, including on retry. `0` queues nothing. |
 | `filter` | `Filter` | No | Screen records before delivery. Exactly one of `question` or `command`. |
 | `optional` | `bool` | No | Default `false`. When `true`, the feed does not start with the session; the model starts instances with `feeds_subscribe`. |
 | `delivery` | `"steer" \| "followUp"` | No | Push urgency for adapters that inject mid-run (pi): `steer` injects into the current turn, `followUp` (default) queues for the next. Advisory elsewhere. |
@@ -93,7 +93,7 @@ An `optional: true` feed does not run until the model subscribes:
 - **Instance cap:** at most 8 subscribed instances run at once. A ninth subscription is refused until one is stopped.
 - **Stopping:** `feeds_unsubscribe` with the instance ID. Already-queued events are not withdrawn. Resubscribing a stopped instance starts it again.
 - **`once`:** an instance started with `once: true` stops itself after its first delivered input; that input still arrives. There is deliberately no `until_job` — see the design decisions in `docs/architecture.md`.
-- **Delivery:** instances deliver through the same pipeline as always-on feeds — the same queue, filters, push hooks, and wake behavior.
+- **Delivery:** each subscription has its own queue. A burst for one `git-feedback` URL cannot evict events for another, even when the sender is the same.
 - **Lifetime:** subscriptions live with the runner process. They are not restored across restarts yet.
 
 ## Env values

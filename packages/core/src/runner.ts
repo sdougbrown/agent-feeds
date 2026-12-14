@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process'
+import { EventEmitter, once } from 'node:events'
 
 import { benignEnv, resolveEnv } from './env.js'
 import { runCommandFilter, buildDeciderState } from './filter.js'
@@ -98,6 +99,8 @@ interface FeedInstance {
  * regardless of `restart`.
  */
 export class FeedRunner {
+  private readonly wakes = new EventEmitter()
+  private stopGeneration = 0
   private readonly declared = new Map<string, FeedEntry>()
   private readonly instances = new Map<string, FeedInstance>()
   private readonly options: FeedRunnerOptions
@@ -155,6 +158,7 @@ export class FeedRunner {
 
   /** Stop every instance, cancel pending restarts, and clear queues. */
   stop(): void {
+    this.stopGeneration += 1
     for (const instance of this.instances.values()) {
       instance.stopped = true
       if (instance.restartTimer) {
@@ -289,6 +293,25 @@ export class FeedRunner {
     return out
   }
 
+  private enqueue(instance: FeedInstance, event: FeedEvent): boolean {
+    if (instance.queue.push(event)) return true
+    instance.droppedCount += 1
+    if (!instance.warnedOverflow) {
+      instance.warnedOverflow = true
+      this.log('warn', 'queue overflow; dropping oldest inputs until drained', {
+        feed: instance.id,
+      })
+    }
+    return false
+  }
+
+  private prepend(instance: FeedInstance, events: FeedEvent[]): void {
+    if (!events.length) return
+    const newer = instance.queue.drainAll()
+    for (const event of events) this.enqueue(instance, event)
+    for (const event of newer) this.enqueue(instance, event)
+  }
+
   /**
    * Drain one instance and close its overflow episode: the warn-once flag
    * resets and the drop count reports what the episode discarded.
@@ -311,19 +334,56 @@ export class FeedRunner {
     return total
   }
 
-  /**
-   * Put drained events back at the front of their queues, in order — the
-   * wake layer's undo when a resume fails to spawn. Without this, a failed
-   * wake would swallow the events it drained.
-   */
-  requeue(events: FeedEvent[]): void {
-    // The queue is FIFO with no prepend; drain everything, interleave, and
-    // put it all back so the requeued events land ahead of the rest.
-    for (const instance of this.instances.values()) {
-      const held = instance.queue.drainAll()
-      const mine = events.filter((e) => e.feed === instance.entry.name)
-      for (const event of [...mine, ...held]) instance.queue.push(event)
+  /** Only a wake feed can start a turn. Held inputs join that turn. */
+  async takeWake(signal: AbortSignal) {
+    const ready = () => Array.from(this.instances.values()).some(
+      instance => instance.entry.onIdle === 'wake' && instance.queue.size > 0,
+    )
+    if (!ready()) {
+      await once(this.wakes, 'wake', { signal }).catch(error => {
+        if (!signal.aborted) throw error
+      })
     }
+    if (signal.aborted || !ready()) return null
+
+    return this.takeBatch()
+  }
+
+  takeBatch() {
+    const stopGeneration = this.stopGeneration
+    const batches = Array.from(this.instances.values(), instance => ({
+      instance, events: this.drainInstance(instance),
+    }))
+    return {
+      events: batches.flatMap(batch => batch.events),
+      restore: () => {
+        if (this.stopGeneration !== stopGeneration) return
+        for (const { instance, events } of batches) {
+          if (this.instances.get(instance.id) === instance) this.prepend(instance, events)
+        }
+        this.wakes.emit('wake')
+      },
+    }
+  }
+
+  /** Name-only events need exactly one matching queue. Reject ambiguity before changing any queue. */
+  requeue(events: FeedEvent[]): void {
+    const batches = new Map<FeedInstance, FeedEvent[]>()
+    for (const event of events) {
+      let instance = this.instances.get(event.instanceId ?? event.feed)
+      if (!instance && event.instanceId === undefined) {
+        for (const candidate of this.instances.values()) {
+          if (candidate.entry.name !== event.feed) continue
+          if (instance) throw new Error(`ambiguous feed "${event.feed}": requeue requires instanceId`)
+          instance = candidate
+        }
+      }
+      if (!instance || instance.entry.name !== event.feed) continue
+      const batch = batches.get(instance)
+      if (batch) batch.push(event)
+      else batches.set(instance, [event])
+    }
+    for (const [instance, batch] of batches) this.prepend(instance, batch)
   }
 
   private validateScope(
@@ -538,23 +598,13 @@ export class FeedRunner {
 
     let queued = 0
     for (const filtered of records) {
-      const delivered = instance.queue.push({
+      const delivered = this.enqueue(instance, {
         ...filtered,
         receivedAt: new Date().toISOString(),
+        ...(!instance.fromManifest ? { instanceId: instance.id } : {}),
         ...(instance.entry.delivery ? { delivery: instance.entry.delivery } : {}),
       })
-      if (!delivered) {
-        instance.droppedCount += 1
-        if (!instance.warnedOverflow) {
-          // Episode rule: one warn when the overflow begins, not one per
-          // dropped record; the drain summary reports the total.
-          instance.warnedOverflow = true
-          this.log('warn', 'queue overflow; dropping oldest inputs until drained', {
-            feed: instance.id,
-          })
-        }
-        continue
-      }
+      if (!delivered) continue
       queued += 1
       // Push-capable adapters claim delivery by returning true: the event is
       // consumed (poo's once-delivered semantics) and won't resurface in
@@ -565,6 +615,7 @@ export class FeedRunner {
         instance.deliveredCount += 1
       }
     }
+    if (instance.entry.onIdle === 'wake' && instance.queue.size > 0) this.wakes.emit('wake')
     if (instance.once && queued > 0) {
       // The end condition has been met: the instance stops itself, but the
       // input that met it is still queued and will be delivered.

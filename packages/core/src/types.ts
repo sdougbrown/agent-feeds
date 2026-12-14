@@ -94,6 +94,8 @@ export interface FeedRecord {
 /** A record that has passed filtering and entered the delivery queue. */
 export interface FeedEvent extends FeedRecord {
   receivedAt: string
+  /** Originating subscription, when the feed name alone cannot identify the queue. */
+  instanceId?: string
   /** Push urgency carried from the feed entry; poll delivery ignores it. */
   delivery?: Delivery
 }

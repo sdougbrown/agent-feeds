@@ -34,7 +34,7 @@ A feed command writes one JSON object per line on stdout: `{"text": "...", "from
 
 ## How events reach the model
 
-- **Hooks** (Claude Code): queued events are injected as context at session start and on each user prompt.
+- **Claude Code:** queued events arrive at session start and on user prompts. With live push enabled, wake feeds start a turn or append to the running turn.
 - **Push sidecar** (Antigravity): events are pushed into the conversation.
 - **Poll tool**: in every harness, `feeds_check` drains queued events on demand; `feeds_status` shows feed health.
 

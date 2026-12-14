@@ -147,6 +147,38 @@ describe('wake loop', () => {
     expect(runner.drain()[0]!.text).toBe('survive me')
   })
 
+  it('restores failed command wakes to their original scoped instances', async () => {
+    const runner = new FeedRunner([{
+      ...entry,
+      optional: true,
+      scope: { target: { type: 'string' } },
+      env: { TARGET: 'scope:target' },
+      command: ['node', '-e', 'console.log(JSON.stringify({text: process.env.TARGET})); setInterval(() => {}, 100000)'],
+    }])
+    const a = runner.subscribe('inbox', { target: 'a' })
+    const b = runner.subscribe('inbox', { target: 'b' })
+    let handle: { stop(): void } | undefined
+    try {
+      const deadline = Date.now() + 5000
+      while (runner.pending < 2 && Date.now() < deadline) await sleep(25)
+      expect(runner.pending).toBe(2)
+      let failed!: () => void
+      const failure = new Promise<void>((resolve) => { failed = resolve })
+      handle = startWakeLoop(runner, {
+        command: ['missing'], getSessionId: () => 'session', isBusy: () => false,
+        lastHeartbeatAt: () => Date.now(), intervalMs: 25,
+        spawn: async () => { handle?.stop(); failed(); throw new Error('spawn failed') },
+      })
+      await failure
+      await sleep(0)
+      expect(runner.drainFeed(a).map(event => event.text)).toEqual(['a'])
+      expect(runner.drainFeed(b).map(event => event.text)).toEqual(['b'])
+    } finally {
+      handle?.stop()
+      runner.stop()
+    }
+  })
+
   it('substitutes the sessionId placeholder in every template argument', async () => {
     const runner = makeRunner()
     const spawned: Spawn[] = []

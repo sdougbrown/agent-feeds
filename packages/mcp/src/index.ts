@@ -42,12 +42,7 @@ const harness = process.env.AGENT_FEEDS_HARNESS ?? null
 const cwd = process.env.AGENT_FEEDS_CWD || process.cwd()
 const log = (message: string) => process.stderr.write(`agent-feeds-mcp: ${message}\n`)
 
-/**
- * The wake command for this harness, from `~/.config/agent-feeds/config.json`:
- * `{"wake": {"claude": ["claude", "--resume", "{sessionId}", "-p"], ...}}`.
- * Always-on once configured; null means delivery stays prompt-boundary + poll.
- */
-function loadWakeCommand(): string[] | null {
+function loadWake(): true | string[] | null {
   if (harness === null) return null
   const configDir = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config')
   try {
@@ -55,6 +50,7 @@ function loadWakeCommand(): string[] | null {
       fs.readFileSync(path.join(configDir, 'agent-feeds', 'config.json'), 'utf8'),
     ) as { wake?: Record<string, unknown> }
     const command = config.wake?.[harness]
+    if (harness === 'claude' && command === true) return true
     if (!Array.isArray(command) || command.length === 0) return null
     if (command.some((arg) => typeof arg !== 'string')) return null
     return command as string[]
@@ -81,13 +77,16 @@ async function main(): Promise<void> {
   })
   runner.start()
 
-  const control = await startControlServer(runner)
+  const wake = loadWake()
+  const claudeId = harness === 'claude' ? process.env.CLAUDE_CODE_SESSION_ID : undefined
+  const control = await startControlServer(runner, {
+    session: claudeId ? { id: claudeId, live: Boolean(wake) } : undefined,
+  })
   log(`control server at ${control.url}`)
 
-  const wakeCommand = loadWakeCommand()
-  if (wakeCommand !== null) {
+  if (harness !== 'claude' && Array.isArray(wake)) {
     startWakeLoop(runner, {
-      command: wakeCommand,
+      command: wake,
       getSessionId: () => control.getSession()?.sessionId ?? null,
       isBusy: () => control.getSession()?.busy ?? false,
       lastHeartbeatAt: () => {

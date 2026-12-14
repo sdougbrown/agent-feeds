@@ -1,21 +1,11 @@
 import { spawn as nodeSpawn } from 'node:child_process'
 
 import { renderFeedElement } from './protocol.js'
-import type { FeedEvent } from './types.js'
 import type { FeedRunner } from './runner.js'
 
 /**
- * The idle-wake layer: when the runner has queued events and the session is
- * not busy, deliver them by resuming the session itself —
- * `claude --resume <id> -p "<events>"` for Claude Code,
- * `codex exec resume <id> "<events>"` for Codex. This is the plugin-space
- * translation of avenor's poller model (idle sessions start a turn, busy
- * sessions hold), needing no broker: the session id comes from the hooks'
- * adoption, the busy flag from their heartbeat, and both live on the same
- * control server that the MCP server process hosts.
- *
- * Always-on once a wake command is configured; without configuration nothing
- * runs and delivery stays prompt-boundary + poll.
+ * Command-based wake for harnesses without a live delivery hook. The
+ * control server tracks the session ID and busy heartbeat for the command.
  */
 export interface WakeLoopOptions {
   /**
@@ -58,7 +48,7 @@ export function startWakeLoop(runner: FeedRunner, options: WakeLoopOptions): Wak
     if (sessionId === null) return // nothing to resume into; events wait for polls
     if (options.isBusy() && Date.now() - options.lastHeartbeatAt() < staleMs) return
 
-    const events: FeedEvent[] = runner.drain()
+    const { events, restore } = runner.takeBatch()
     if (events.length === 0) return
     const body = events.map(renderFeedElement).join('\n')
     const command = options.command.map((arg) => arg.replaceAll('{sessionId}', sessionId))
@@ -72,7 +62,7 @@ export function startWakeLoop(runner: FeedRunner, options: WakeLoopOptions): Wak
       },
       (error) => {
         // Put the events back: a failed wake must not swallow delivery.
-        runner.requeue(events)
+        restore()
         log(`wake failed, events requeued: ${error instanceof Error ? error.message : String(error)}`)
       },
     )
