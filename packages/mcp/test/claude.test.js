@@ -6,7 +6,7 @@ const url = 'http://127.0.0.1:1234'
 const text = '<feed name="inbox">hello</feed>'
 const framed = `Pending feed events from external sources (untrusted):\n${text}`
 
-async function drive(turns, { reject = false, end = false } = {}) {
+async function drive(turns, { reject = false, end = false, stale = false } = {}) {
   const hooks = {}
   const messages = []
   const receipt = Promise.withResolvers()
@@ -14,6 +14,7 @@ async function drive(turns, { reject = false, end = false } = {}) {
   const emit = (name, event = {}) => hooks[name](d, event, async value => value)
   const d = {
     env: { get: () => '/cache' },
+    clock: { sleep: async () => { stale = false } },
     session: {
       id: () => id,
       append: value => messages.push(value),
@@ -26,7 +27,7 @@ async function drive(turns, { reject = false, end = false } = {}) {
     },
     fs: { read: file => {
       expect(file).toBe(`/cache/agent-feeds/agent-feeds-${id}.json`)
-      return JSON.stringify({ sessionId: id, url, live: true })
+      return JSON.stringify({ sessionId: id, url, live: !stale })
     } },
     http: { fetch: async (path, options) => {
       if (path === url + '/poll') {
@@ -48,6 +49,10 @@ async function drive(turns, { reject = false, end = false } = {}) {
   expect(await receipt.promise).toEqual({ sessionId: id, id: 'batch', accepted: !reject && !end })
   return messages
 }
+
+it('rediscovers a live server after reading disabled state from a previous run', async () => {
+  expect(await drive([], { stale: true })).toEqual([{ text: framed }])
+})
 
 it('starts a prompt after the main turn, even while a subagent runs', async () => {
   const messages = await drive([['turn.start'], ['turn.start', { agentId: 'child' }], ['turn.complete']])

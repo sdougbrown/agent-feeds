@@ -32,8 +32,7 @@ async function listen(d, current) {
   while (session === current) {
     try {
       const state = JSON.parse(await d.fs.read(current.file))
-      if (state.sessionId === current.id && !state.live) return
-      if (state.sessionId === current.id && /^http:\/\/127\.0\.0\.1:\d+$/.test(state.url)) {
+      if (state.sessionId === current.id && state.live === true && /^http:\/\/127\.0\.0\.1:\d+$/.test(state.url)) {
         if (await poll(d, current, state.url)) continue
       }
     } catch {
