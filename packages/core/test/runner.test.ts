@@ -59,6 +59,27 @@ describe('FeedRunner', () => {
     expect(runner.drain()).toEqual([])
   })
 
+  it('preserves a UTF-8 character split across stdout chunks', async () => {
+    const gate = path.join(tmp, 'resume')
+    await fsp.writeFile(gate, '')
+    const script = `
+      const bytes = Buffer.from('{"text":"ready"}\\n{"text":"🍀"}\\n')
+      const cut = bytes.indexOf('🍀') + 2
+      const watcher = require('node:fs').watch(process.argv[1], () => {
+        watcher.close()
+        process.stdout.end(bytes.subarray(cut))
+      })
+      process.stdout.write(bytes.subarray(0, cut))
+    `
+    const runner = new FeedRunner([entry({ name: 'split', command: ['node', '-e', script, gate] })])
+    runners.push(runner)
+    runner.start()
+    await until(() => runner.pending === 1)
+    await fsp.appendFile(gate, 'resume')
+    await until(() => runner.pending === 2)
+    expect(runner.drain().map(event => event.text)).toEqual(['ready', '🍀'])
+  })
+
   it('reports running status', async () => {
     const runner = new FeedRunner([
       entry({ name: 'inbox', description: 'test feed', command: ['node', emitter, 'x'] }),

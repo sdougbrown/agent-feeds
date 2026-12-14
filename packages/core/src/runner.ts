@@ -474,8 +474,8 @@ export class FeedRunner {
 
     // Line accumulation with the 1 MiB cap enforced on raw bytes.
     let buffer = ''
-    child.stdout!.on('data', (chunk: Buffer) => {
-      buffer += chunk.toString('utf8')
+    child.stdout!.setEncoding('utf8').on('data', (chunk: string) => {
+      buffer += chunk
       for (;;) {
         const newlineIndex = buffer.indexOf('\n')
         if (newlineIndex === -1) break
