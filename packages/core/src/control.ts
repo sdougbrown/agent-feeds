@@ -168,6 +168,7 @@ export async function startControlServer(
   }
 
   let polling = false
+  let lastAccepted: string | undefined
   let pending: { id: string; restore(): void; timer: NodeJS.Timeout } | undefined
   const shutdown = new AbortController()
   const server = http.createServer((req, res) => {
@@ -180,9 +181,11 @@ export async function startControlServer(
       void body(req).then(async payload => {
         if (payload.sessionId !== session.id) return respond(403, {})
         if (url.pathname === '/settle') {
+          if (lastAccepted && payload.id === lastAccepted && payload.accepted === true) return respond(200, {})
           if (!pending || pending.id !== payload.id) return respond(409, {})
           clearTimeout(pending.timer)
-          if (payload.accepted !== true) pending.restore()
+          if (payload.accepted === true) lastAccepted = pending.id
+          else pending.restore()
           pending = undefined
           return respond(200, {})
         }

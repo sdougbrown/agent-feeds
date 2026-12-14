@@ -40,7 +40,9 @@ it('delivers only to the live session and returns rejected inputs to feeds_check
     const batch = await (await post('/poll')).json() as { id: string; text: string }
     expect(batch.text).toContain('next')
     expect((await post('/settle', { id, accepted: false })).status).toBe(409)
-    expect((await post('/settle', { id: batch.id, accepted: true })).ok).toBe(true)
+    const receipt = { id: batch.id, accepted: true }
+    expect((await post('/settle', receipt)).ok).toBe(true)
+    expect((await post('/settle', receipt)).ok).toBe(true)
     expect(runner.drainFeed('clock')).toEqual([])
   } finally {
     runner.stop()

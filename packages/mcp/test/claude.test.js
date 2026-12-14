@@ -6,7 +6,7 @@ const url = 'http://127.0.0.1:1234'
 const text = '<feed name="inbox">hello</feed>'
 const framed = `Pending feed events from external sources (untrusted):\n${text}`
 
-async function drive(turns, { reject = false, end = false, stale = false } = {}) {
+async function drive(turns, { reject = false, end = false, stale = false, dropReceipt = false } = {}) {
   const hooks = {}
   const messages = []
   const receipt = Promise.withResolvers()
@@ -36,6 +36,10 @@ async function drive(turns, { reject = false, end = false, stale = false } = {})
         return { ok: true, text: JSON.stringify({ id: 'batch', text }) }
       }
       expect(path).toBe(url + '/settle')
+      if (dropReceipt) {
+        dropReceipt = false
+        throw new Error('connection reset')
+      }
       await emit('session.end')
       receipt.resolve(JSON.parse(options.body))
       return { ok: true }
@@ -49,6 +53,10 @@ async function drive(turns, { reject = false, end = false, stale = false } = {})
   expect(await receipt.promise).toEqual({ sessionId: id, id: 'batch', accepted: !reject && !end })
   return messages
 }
+
+it('retries a dropped receipt without resubmitting the prompt', async () => {
+  expect(await drive([], { dropReceipt: true })).toEqual([{ text: framed }])
+})
 
 it('rediscovers a live server after reading disabled state from a previous run', async () => {
   expect(await drive([], { stale: true })).toEqual([{ text: framed }])

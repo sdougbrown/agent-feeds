@@ -61,9 +61,16 @@ async function poll(d, current, url) {
       accepted = true
     }
   } finally {
-    await d.http.fetch(url + '/settle', {
-      method: 'POST', body: JSON.stringify({ sessionId: current.id, id: batch.id, accepted }),
-    })
+    const body = JSON.stringify({ sessionId: current.id, id: batch.id, accepted })
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (attempt > 0) await d.clock.sleep(500 * attempt)
+      try {
+        const receipt = await d.http.fetch(url + '/settle', { method: 'POST', body })
+        if (receipt.ok || receipt.status === 409) break
+      } catch {
+        // Retry the receipt, never the prompt.
+      }
+    }
   }
   return accepted
 }
