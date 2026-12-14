@@ -172,25 +172,55 @@ async function main(): Promise<void> {
     },
   )
 
+  let legacySpool: FeedEvent[] = []
+  let checking: Promise<void> = Promise.resolve()
   server.registerTool(
     'feeds_check',
     {
       title: 'Feeds Check',
       description:
-        'Drain and return queued feed events. Each event is a <feed name="..." from="..."> element from an external source. Optionally drain one feed only.',
+        'Return a bounded page of queued feed events. Each event is a <feed name="..." from="..."> element from an external source. Call again until empty; more events may remain even without a continuation notice. Optionally drain one feed only.',
       inputSchema: {
         feed: z.string().optional().describe('Drain only this feed; default drains all feeds'),
       },
     },
     async ({ feed }) => {
-      // Merge spooled hook deliveries (Codex path) with the in-process queue.
-      const spooled = await readSpool(control.pid)
-      const events: FeedEvent[] = [...spooled, ...(feed ? runner.drainFeed(feed) : runner.drain())]
-      if (events.length === 0) {
-        return { content: [{ type: 'text', text: 'No queued feed events.' }] }
-      }
-      const text = events.map(renderFeedElement).join('\n')
-      return { content: [{ type: 'text', text: harness === 'codex' ? text : text.slice(0, 256 * 1024) }] }
+      const result = checking.then(async () => {
+        const spool = [...legacySpool, ...await readSpool(control.pid)]
+        legacySpool = spool
+        const spooled = feed ? spool.filter(event => event.feed === feed || event.instanceId === feed) : spool
+        const otherSpooled = feed ? spool.filter(event => event.feed !== feed && event.instanceId !== feed) : []
+        const queued = feed ? runner.drainFeed(feed) : runner.drain()
+        const events = [...spooled, ...queued]
+        if (events.length === 0) {
+          return { content: [{ type: 'text' as const, text: 'No queued feed events.' }] }
+        }
+        const limit = 256 * 1024
+        const continuation = 'More feed events are queued; call feeds_check again.'
+        const parts: string[] = []
+        let bytes = 0
+        let index = 0
+        for (; index < events.length; index++) {
+          const event = events[index]!
+          let element = renderFeedElement(event)
+          if (Buffer.byteLength(element) > limit) {
+            const name = Array.from(event.feed).slice(0, 128).join('')
+            element = renderFeedElement({ feed: name, text: 'Event omitted: exceeds the feeds_check size limit.' })
+          }
+          const size = Buffer.byteLength(element) + (parts.length ? 1 : 0)
+          if (bytes + size > limit) break
+          parts.push(element)
+          bytes += size
+        }
+        if (index < events.length) {
+          runner.requeue(queued.slice(Math.max(0, index - spooled.length)))
+          if (bytes + Buffer.byteLength(continuation) + 1 <= limit) parts.push(continuation)
+        }
+        legacySpool = [...spooled.slice(index), ...otherSpooled]
+        return { content: [{ type: 'text' as const, text: parts.join('\n') }] }
+      })
+      checking = result.then(() => {}, () => {})
+      return result
     },
   )
 

@@ -20,6 +20,8 @@ Every adapter shares, from core:
 - The bounded per-feed queue (`max_pending`, drop-oldest).
 - Model-facing tools: `feeds_status` (health), `feeds_check` (drain → `<feed>` elements), `feeds_subscribe` / `feeds_unsubscribe` (optional-feed instances, 8-instance cap, `once` end condition).
 
+The MCP `feeds_check` response is capped at 256 KiB of UTF-8, including its continuation notice. It returns complete events and keeps remaining events for later checks. An event too large to fit is replaced by a feed-identifying omission notice so delivery can progress.
+
 ## Claude Code
 
 Install the plugin and set this in `~/.config/agent-feeds/config.json` (or under `$XDG_CONFIG_HOME`):
