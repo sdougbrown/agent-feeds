@@ -65,13 +65,14 @@ jobs:
           PLUGIN_VERSION=$(bump_version "$(jq -r '.version' marketplace/plugins/agent-feeds/.claude-plugin/plugin.json)")
 
           BRANCH_NAME="version/v${PKG_VERSION}"
-          PR_TITLE="🌱 bump: packages v${PKG_VERSION}, plugin v${PLUGIN_VERSION}"
           COMMIT_MESSAGE="🌱 bump: packages v${PKG_VERSION}, plugin v${PLUGIN_VERSION}"
 
-          echo "pkg_version=${PKG_VERSION}" >> "$GITHUB_OUTPUT"
-          echo "plugin_version=${PLUGIN_VERSION}" >> "$GITHUB_OUTPUT"
-          echo "branch_name=${BRANCH_NAME}" >> "$GITHUB_OUTPUT"
-          echo "commit_message=${COMMIT_MESSAGE}" >> "$GITHUB_OUTPUT"
+          {
+            echo "pkg_version=${PKG_VERSION}"
+            echo "plugin_version=${PLUGIN_VERSION}"
+            echo "branch_name=${BRANCH_NAME}"
+            echo "commit_message=${COMMIT_MESSAGE}"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Bump all package versions
         run: |
@@ -102,7 +103,7 @@ jobs:
           commit-message: "${{ steps.versioning.outputs.commit_message }}"
           committer: "github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>"
           author: "github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>"
-          title: "${{ steps.versioning.outputs.pr_title }}"
+          title: "${{ steps.versioning.outputs.commit_message }}"
           body: |
             This PR was created automatically by the **Bump versions** workflow.
 
