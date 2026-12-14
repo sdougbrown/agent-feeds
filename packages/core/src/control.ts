@@ -113,12 +113,12 @@ async function parentPid(pid: number): Promise<number | null> {
 
 export async function startControlServer(
   runner: FeedRunner,
-  options: { stateFile?: string; session?: { id: string; live: boolean } } = {},
+  options: { stateFile?: string; session?: { id?: string; live: boolean } } = {},
 ): Promise<ControlServerHandle> {
   const session = options.session
-  const ancestors = session ? new Set<number>() : await collectAncestors()
+  const ancestors = session?.id ? new Set<number>() : await collectAncestors()
 
-  let binding: SessionBinding | null = session
+  let binding: SessionBinding | null = session?.id
     ? { sessionId: session.id, busy: false, updatedAt: new Date().toISOString() }
     : null
   let sessionFile: string | null = null
@@ -179,7 +179,7 @@ export async function startControlServer(
     }
     if (session?.live && req.method === 'POST' && (url.pathname === '/poll' || url.pathname === '/settle')) {
       void body(req).then(async payload => {
-        if (payload.sessionId !== session.id) return respond(403, {})
+        if (!binding?.sessionId || payload.sessionId !== binding.sessionId) return respond(403, {})
         if (url.pathname === '/settle') {
           if (lastAccepted && payload.id === lastAccepted && payload.accepted === true) return respond(200, {})
           if (!pending || pending.id !== payload.id) return respond(409, {})
@@ -293,7 +293,7 @@ export async function startControlServer(
     respond(404, { error: 'not found' })
   })
 
-  const stateFile = options.stateFile ?? (session ? stateFileFor(session.id) : STATE_FILE())
+  const stateFile = options.stateFile ?? (session?.id ? stateFileFor(session.id) : STATE_FILE())
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject)
     server.listen(0, '127.0.0.1', () => resolve())
@@ -341,7 +341,7 @@ export async function startControlServer(
       }
       await published
       if ((await readControlState(stateFile))?.url === url) await fs.rm(stateFile, { force: true })
-      if (sessionFile !== null) await fs.rm(sessionFile, { force: true })
+      if (sessionFile && (await readControlState(sessionFile))?.url === url) await fs.rm(sessionFile, { force: true })
       server.close()
     },
   }

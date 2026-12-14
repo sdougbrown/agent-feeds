@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "agent-feeds": {
+      "command": "npx",
+      "args": ["-y", "@dougbots/agent-feeds-mcp"],
+      "env": { "AGENT_FEEDS_HARNESS": "codex" },
+      "env_vars": ["XDG_CONFIG_HOME", "XDG_CACHE_HOME", "AGENT_FEEDS_PATH", "AGENT_FEEDS_DEFAULTS"]
+    }
+  }
+}

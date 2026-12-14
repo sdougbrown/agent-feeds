@@ -39,6 +39,7 @@ import {
 
 const sessionId = process.env.AGENT_FEEDS_SESSION_ID
 const harness = process.env.AGENT_FEEDS_HARNESS ?? null
+const nativePush = harness === 'claude' || harness === 'codex'
 const cwd = process.env.AGENT_FEEDS_CWD || process.cwd()
 const log = (message: string) => process.stderr.write(`agent-feeds-mcp: ${message}\n`)
 
@@ -50,7 +51,7 @@ function loadWake(): true | string[] | null {
       fs.readFileSync(path.join(configDir, 'agent-feeds', 'config.json'), 'utf8'),
     ) as { wake?: Record<string, unknown> }
     const command = config.wake?.[harness]
-    if (harness === 'claude' && command === true) return true
+    if (nativePush && command === true) return true
     if (!Array.isArray(command) || command.length === 0) return null
     if (command.some((arg) => typeof arg !== 'string')) return null
     return command as string[]
@@ -80,11 +81,11 @@ async function main(): Promise<void> {
   const wake = loadWake()
   const claudeId = harness === 'claude' ? process.env.CLAUDE_CODE_SESSION_ID : undefined
   const control = await startControlServer(runner, {
-    session: claudeId ? { id: claudeId, live: Boolean(wake) } : undefined,
+    session: claudeId || harness === 'codex' ? { id: claudeId, live: Boolean(wake) } : undefined,
   })
   log(`control server at ${control.url}`)
 
-  if (harness !== 'claude' && Array.isArray(wake)) {
+  if (!nativePush && Array.isArray(wake)) {
     startWakeLoop(runner, {
       command: wake,
       getSessionId: () => control.getSession()?.sessionId ?? null,
