@@ -5,17 +5,8 @@ import type { FeedEvent } from './types.js'
 import type { FeedRunner } from './runner.js'
 
 /**
- * The idle-wake layer: when the runner has queued events and the session is
- * not busy, deliver them by resuming the session itself —
- * `claude --resume <id> -p "<events>"` for Claude Code,
- * `codex exec resume <id> "<events>"` for Codex. This is the plugin-space
- * translation of avenor's poller model (idle sessions start a turn, busy
- * sessions hold), needing no broker: the session id comes from the hooks'
- * adoption, the busy flag from their heartbeat, and both live on the same
- * control server that the MCP server process hosts.
- *
- * Always-on once a wake command is configured; without configuration nothing
- * runs and delivery stays prompt-boundary + poll.
+ * Command-based wake for harnesses without a live delivery hook. The
+ * control server tracks the session ID and busy heartbeat for the command.
  */
 export interface WakeLoopOptions {
   /**

@@ -1,5 +1,6 @@
 {
-  "description": "Agent Feeds Claude Code hook layer: drains queued feed events into the session's context at session start and on every user prompt, records the session's busy flag across tool calls and turn ends (the wake layer's idle signal), and never blocks the session.",
+  "description": "Deliver live feed events and drain pending context on session start and user prompts.",
+  "modules": ["./register.js"],
   "hooks": {
     "SessionStart": [
       {
@@ -18,28 +19,6 @@
           {
             "type": "command",
             "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/drain.mjs",
-            "timeout": 15
-          }
-        ]
-      }
-    ],
-    "PostToolUse": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/drain.mjs --heartbeat",
-            "timeout": 15
-          }
-        ]
-      }
-    ],
-    "Stop": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/hooks/drain.mjs --heartbeat",
             "timeout": 15
           }
         ]

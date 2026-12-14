@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process'
+import { EventEmitter, once } from 'node:events'
 
 import { benignEnv, resolveEnv } from './env.js'
 import { runCommandFilter, buildDeciderState } from './filter.js'
@@ -98,6 +99,7 @@ interface FeedInstance {
  * regardless of `restart`.
  */
 export class FeedRunner {
+  private readonly wakes = new EventEmitter()
   private readonly declared = new Map<string, FeedEntry>()
   private readonly instances = new Map<string, FeedInstance>()
   private readonly options: FeedRunnerOptions
@@ -309,6 +311,34 @@ export class FeedRunner {
     let total = 0
     for (const instance of this.instances.values()) total += instance.queue.size
     return total
+  }
+
+  /** Only a wake feed can start a turn. Held inputs join that turn. */
+  async takeWake(signal: AbortSignal) {
+    const ready = () => Array.from(this.instances.values()).some(
+      instance => instance.entry.onIdle === 'wake' && instance.queue.size > 0,
+    )
+    if (!ready()) {
+      await once(this.wakes, 'wake', { signal }).catch(error => {
+        if (!signal.aborted) throw error
+      })
+    }
+    if (signal.aborted || !ready()) return null
+
+    const batches = Array.from(this.instances.values(), instance => ({
+      instance, events: this.drainInstance(instance),
+    }))
+    return {
+      events: batches.flatMap(batch => batch.events),
+      restore: () => {
+        for (const { instance, events } of batches) {
+          if (!events.length || this.instances.get(instance.id) !== instance) continue
+          const newer = instance.queue.drainAll()
+          for (const event of [...events, ...newer]) instance.queue.push(event)
+        }
+        this.wakes.emit('wake')
+      },
+    }
   }
 
   /**
@@ -565,6 +595,7 @@ export class FeedRunner {
         instance.deliveredCount += 1
       }
     }
+    if (instance.entry.onIdle === 'wake' && instance.queue.size > 0) this.wakes.emit('wake')
     if (instance.once && queued > 0) {
       // The end condition has been met: the instance stops itself, but the
       // input that met it is still queued and will be delivered.
