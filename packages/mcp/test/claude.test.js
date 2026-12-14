@@ -1,4 +1,5 @@
 import { expect, it } from 'bun:test'
+import { normalize } from 'node:path'
 import { register } from '../../../marketplace/plugins/agent-feeds/hooks/register.js'
 import { sessionStateFile } from '../../../marketplace/plugins/agent-feeds/hooks/feed-format.mjs'
 
@@ -60,7 +61,7 @@ async function drive(turns, { reject = false, end = false, stale = [], dropRecei
   if (end) await emit('session.end')
   request.resolve()
   expect(await receipt.promise).toEqual({ sessionId: id, id: 'batch', accepted: !reject && !end })
-  expect(reads).toEqual(Array(stale.length + 1).fill(sessionStateFile(id)))
+  expect(reads.map(normalize)).toEqual(Array(stale.length + 1).fill(sessionStateFile(id)))
   expect(attempts[0]).toBe(url + '/poll')
   return messages
 }
