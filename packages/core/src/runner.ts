@@ -291,6 +291,25 @@ export class FeedRunner {
     return out
   }
 
+  private enqueue(instance: FeedInstance, event: FeedEvent): boolean {
+    if (instance.queue.push(event)) return true
+    instance.droppedCount += 1
+    if (!instance.warnedOverflow) {
+      instance.warnedOverflow = true
+      this.log('warn', 'queue overflow; dropping oldest inputs until drained', {
+        feed: instance.id,
+      })
+    }
+    return false
+  }
+
+  private prepend(instance: FeedInstance, events: FeedEvent[]): void {
+    if (!events.length) return
+    const newer = instance.queue.drainAll()
+    for (const event of events) this.enqueue(instance, event)
+    for (const event of newer) this.enqueue(instance, event)
+  }
+
   /**
    * Drain one instance and close its overflow episode: the warn-once flag
    * resets and the drop count reports what the episode discarded.
@@ -336,23 +355,18 @@ export class FeedRunner {
       events: batches.flatMap(batch => batch.events),
       restore: () => {
         for (const { instance, events } of batches) {
-          if (!events.length || this.instances.get(instance.id) !== instance) continue
-          const newer = instance.queue.drainAll()
-          for (const event of [...events, ...newer]) instance.queue.push(event)
+          if (this.instances.get(instance.id) === instance) this.prepend(instance, events)
         }
         this.wakes.emit('wake')
       },
     }
   }
 
-  /** Put events at the front of the queues for their feed names, in order. */
+  /** Return drained events to their original queues without broadcasting across scopes. */
   requeue(events: FeedEvent[]): void {
-    // The queue is FIFO with no prepend; drain everything, interleave, and
-    // put it all back so the requeued events land ahead of the rest.
     for (const instance of this.instances.values()) {
-      const held = instance.queue.drainAll()
-      const mine = events.filter((e) => e.feed === instance.entry.name)
-      for (const event of [...mine, ...held]) instance.queue.push(event)
+      const mine = events.filter((e) => (e.instanceId ?? e.feed) === instance.id)
+      this.prepend(instance, mine)
     }
   }
 
@@ -568,23 +582,13 @@ export class FeedRunner {
 
     let queued = 0
     for (const filtered of records) {
-      const delivered = instance.queue.push({
+      const delivered = this.enqueue(instance, {
         ...filtered,
         receivedAt: new Date().toISOString(),
+        ...(!instance.fromManifest ? { instanceId: instance.id } : {}),
         ...(instance.entry.delivery ? { delivery: instance.entry.delivery } : {}),
       })
-      if (!delivered) {
-        instance.droppedCount += 1
-        if (!instance.warnedOverflow) {
-          // Episode rule: one warn when the overflow begins, not one per
-          // dropped record; the drain summary reports the total.
-          instance.warnedOverflow = true
-          this.log('warn', 'queue overflow; dropping oldest inputs until drained', {
-            feed: instance.id,
-          })
-        }
-        continue
-      }
+      if (!delivered) continue
       queued += 1
       // Push-capable adapters claim delivery by returning true: the event is
       // consumed (poo's once-delivered semantics) and won't resurface in

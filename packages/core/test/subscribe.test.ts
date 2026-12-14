@@ -91,6 +91,46 @@ describe('optional feeds', () => {
     expect(runner.drain()[0]!.text).toBe('https://example.com/pull/7')
   })
 
+  it('drops the oldest inputs only from the overflowing scope when a wake is rejected', async () => {
+    const source = path.join(tmp, 'updates.mjs')
+    const emit = (numbers: number[]) => fsp.writeFile(source, `
+      for (const n of ${JSON.stringify(numbers)}) {
+        console.log(JSON.stringify({ from: 'bot', text: process.env.PR + ':' + n }))
+      }
+    `)
+    const overflow: [string, unknown, string][] = []
+    const runner = new FeedRunner([optionalEntry({
+      name: 'feedback', maxPending: 2, command: ['node', source],
+      scope: { pr: { type: 'string' } }, env: { PR: 'scope:pr' },
+    })], {
+      logger: (level, message, meta) => {
+        if (message.includes('queue overflow')) overflow.push([level, meta?.feed, message])
+      },
+    })
+    runners.push(runner)
+    await emit([1, 2])
+    const active = runner.subscribe('feedback', { pr: '6' })
+    const quiet = runner.subscribe('feedback', { pr: '7' })
+    await until(() => runner.status().every(row => row.state === 'stopped'))
+    const batch = await runner.takeWake(AbortSignal.timeout(5000))
+    expect(batch?.events).toHaveLength(4)
+
+    await emit([3, 4, 5])
+    runner.subscribe('feedback', { pr: '6' })
+    await until(() => runner.status().every(row => row.state === 'stopped'))
+    batch!.restore()
+    expect(runner.drainFeed(quiet).map(event => event.text)).toEqual(['7:1', '7:2'])
+    const latest = runner.drainFeed(active)
+    expect(latest.map(event => event.text)).toEqual(['6:4', '6:5'])
+    runner.requeue(latest)
+    expect(runner.drainFeed(quiet)).toEqual([])
+    expect(runner.drainFeed(active)).toEqual(latest)
+    expect(overflow).toEqual([
+      ['warn', active, expect.stringContaining('queue overflow')],
+      ['info', active, expect.stringContaining('3 input(s) dropped unread')],
+    ])
+  })
+
   it('refuses bad subscriptions', () => {
     const runner = new FeedRunner([
       optionalEntry({
