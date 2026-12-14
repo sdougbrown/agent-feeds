@@ -46,7 +46,7 @@ Out-of-process consumers (hook scripts, sidecars) cannot reach into the MCP serv
 
 State files are session-scoped: each control server binds to its session through the hooks (which carry the session id and a same-harness ancestry proof) and writes `agent-feeds-<sessionId>.json`; drains are guarded, so concurrent sessions on one machine never steal each other's events. Callers without a session id in their hook input (legacy) keep single-session semantics against an unbound server.
 
-Harnesses whose hooks cannot inject context (Codex) write drained events to a spool file instead; `feeds_check` merges the spool back so nothing is lost.
+Codex binds through a background hook because its MCP process does not receive a thread ID. The hook claims the server with its session ID and parent chain.
 
 ## What v1 does not have (yet)
 
@@ -59,5 +59,5 @@ Harnesses whose hooks cannot inject context (Codex) write drained events to a sp
 
 - **Claude Code push** uses the [live session](adapters.md#claude-code). The MCP server uses `CLAUDE_CODE_SESSION_ID` to publish only the session file. The plugin long-polls `POST /poll` with that ID. Only a wake feed can release a batch. The runner reserves the batch so a concurrent prompt or tool cannot drain it again.
 - **Delivery receipt:** the plugin reports acceptance through `POST /settle`. Refusal or a missing receipt after 30 seconds returns inputs to their original bounded queues. A lost receipt can cause a repeat delivery.
-- **Command wake** remains available for Codex. It uses the hook heartbeat rather than Claude's turn callbacks.
+- **Codex push** uses the same session-bound poll and receipt. Codex schedules delivery through `codex queue`. If another hook already holds the poll or batch, the new hook exits.
 - **No `until_job` end condition, ever.** It binds to poo's job system, which other harnesses lack. `once` (stop after first delivered input) covers the self-terminating case; for "stop when the work is done," the model unsubscribes itself — it has the context a job reference was only approximating.

@@ -113,12 +113,12 @@ async function parentPid(pid: number): Promise<number | null> {
 
 export async function startControlServer(
   runner: FeedRunner,
-  options: { stateFile?: string; session?: { id: string; live: boolean } } = {},
+  options: { stateFile?: string; directory?: string; session?: { id?: string; hostPid?: number; live: boolean } } = {},
 ): Promise<ControlServerHandle> {
   const session = options.session
-  const ancestors = session ? new Set<number>() : await collectAncestors()
+  const ancestors = session?.id || session?.hostPid ? new Set<number>() : await collectAncestors()
 
-  let binding: SessionBinding | null = session
+  let binding: SessionBinding | null = session?.id
     ? { sessionId: session.id, busy: false, updatedAt: new Date().toISOString() }
     : null
   let sessionFile: string | null = null
@@ -138,6 +138,7 @@ export async function startControlServer(
 
   const upgradeSession = (sessionId: string) => {
     binding!.sessionId = sessionId
+    if (session?.hostPid) return
     sessionFile = stateFileFor(sessionId)
     const sessionState: ControlStateFile = { ...state, sessionId }
     published = fs.writeFile(sessionFile, JSON.stringify(sessionState, null, 2) + '\n', {
@@ -161,6 +162,7 @@ export async function startControlServer(
   // ancestor of this server. When the chain is missing (callers that cannot
   // walk /proc), fall back to trusting an unbound server's first claimant.
   const sharesAncestry = (ppidChain: unknown): boolean => {
+    if (session?.hostPid) return Array.isArray(ppidChain) && ppidChain[0] === session.hostPid
     if (!Array.isArray(ppidChain)) return true
     const claimed = ppidChain.filter((p): p is number => typeof p === 'number' && p > 1)
     if (claimed.length === 0) return true
@@ -179,7 +181,7 @@ export async function startControlServer(
     }
     if (session?.live && req.method === 'POST' && (url.pathname === '/poll' || url.pathname === '/settle')) {
       void body(req).then(async payload => {
-        if (payload.sessionId !== session.id) return respond(403, {})
+        if (!binding?.sessionId || payload.sessionId !== binding.sessionId) return respond(403, {})
         if (url.pathname === '/settle') {
           if (lastAccepted && payload.id === lastAccepted && payload.accepted === true) return respond(200, {})
           if (!pending || pending.id !== payload.id) return respond(409, {})
@@ -293,7 +295,9 @@ export async function startControlServer(
     respond(404, { error: 'not found' })
   })
 
-  const stateFile = options.stateFile ?? (session ? stateFileFor(session.id) : STATE_FILE())
+  const stateFile = options.stateFile ?? (session?.hostPid
+    ? path.join(options.directory ?? STATE_FILE_DIR(), `codex-${session.hostPid}.json`)
+    : session?.id ? stateFileFor(session.id) : STATE_FILE())
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject)
     server.listen(0, '127.0.0.1', () => resolve())
@@ -341,7 +345,7 @@ export async function startControlServer(
       }
       await published
       if ((await readControlState(stateFile))?.url === url) await fs.rm(stateFile, { force: true })
-      if (sessionFile !== null) await fs.rm(sessionFile, { force: true })
+      if (sessionFile && (await readControlState(sessionFile))?.url === url) await fs.rm(sessionFile, { force: true })
       server.close()
     },
   }

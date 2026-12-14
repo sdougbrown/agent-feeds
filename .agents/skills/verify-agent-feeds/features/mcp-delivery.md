@@ -42,11 +42,11 @@ model quotes. A `once` subscription stops after delivering its first input.
 ## Gotchas
 
 - One MCP session at a time (state file last-writer-wins).
-- Events accumulate while the model works; `feeds_check` drains everything queued
-  since the last check — counts may exceed the status snapshot taken moments before
-  (ticks keep arriving between calls).
+- Events accumulate while the model works; `feeds_check` returns a bounded page.
+  Check again until empty, even if no continuation notice fits. Counts may exceed
+  the status snapshot taken moments before (ticks keep arriving between calls).
 - Claude tool names are `mcp__agent-feeds__<tool>`; each `--allowedTools` value is
   one name.
-- Codex needs auth copied into the scratch `CODEX_HOME`; its hook/spool path is
+- Codex needs auth copied into the scratch `CODEX_HOME`; its queue path is
   covered in the skill's Codex section (plugin install + neutral cwd + hook
   trust bypass).

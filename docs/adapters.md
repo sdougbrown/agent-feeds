@@ -5,7 +5,7 @@ How agent-feeds reaches the model in each harness, and what each adapter still o
 | Harness | Package | Runner home | Delivery | Status |
 |---|---|---|---|---|
 | Claude Code | `marketplace/plugins/agent-feeds` (`.claude-plugin/` + `hooks/hooks.json`) | `@dougbots/agent-feeds-mcp` process | MCP tools, prompt context and opt-in live push | **Driven live** on Claude Code 2.1.341: idle and mid-turn events reached the same session |
-| Codex | `marketplace/plugins/agent-feeds` (`.codex-plugin/` + `hooks/codex.json`) | `@dougbots/agent-feeds-mcp` process | MCP tools + spool + idle wake (best-effort) | **Driven live end to end** (codex 0.177.1, gpt-6-luna): hooks fire, MCP tools connect, and the hook→spool→feeds_check round-trip proven with the real pieces; wake uses the same resume mechanism, gated on a coarser heartbeat |
+| Codex | `marketplace/plugins/agent-feeds` | `@dougbots/agent-feeds-mcp` process | MCP tools and opt-in live push | **Driven live** on Codex 0.177.4, idle and busy |
 | Antigravity | `marketplace/plugins/agent-feeds` (`.antigravity-plugin/` + sidecar) | `@dougbots/agent-feeds-mcp` process | MCP tools + sidecar push | **Driven live** (agy 1.5.28, gemini-4-hydrogen): plugin validates/installs, registration hook fires, and the sidecar's full chain (registry → liveness → drain → `send-message`) proven with the real env; context injection awaits a harness-launched sidecar (see known limits) |
 | pi | `packages/pi` | In-process (extension) | Push via `sendUserMessage` + poll tool | **Driven live** (pi -p -e, glm-flash): 16 events drained verbatim; push delivery still unverified |
 | OpenCode | `packages/opencode` | In-process (plugin) | Poll only (`chat.message` cannot inject) | **Driven live** (opencode run --standalone, glm-flash): 16 events drained verbatim through the V2 tool registration |
@@ -19,6 +19,8 @@ Every adapter shares, from core:
 - The feed process lifecycle (spawn, stdout protocol, restart/backoff, filters).
 - The bounded per-feed queue (`max_pending`, drop-oldest).
 - Model-facing tools: `feeds_status` (health), `feeds_check` (drain → `<feed>` elements), `feeds_subscribe` / `feeds_unsubscribe` (optional-feed instances, 8-instance cap, `once` end condition).
+
+The MCP `feeds_check` response is capped at 256 KiB of UTF-8, including its continuation notice. It returns complete events and keeps remaining events for later checks. An event too large to fit is replaced by a feed-identifying omission notice so delivery can progress.
 
 ## Claude Code
 
@@ -36,9 +38,13 @@ Restart Claude Code. A nonempty legacy command array containing only strings als
 
 ## Codex
 
-Codex 0.177+ ships plugins and hook manifests: `SessionStart`/`UserPromptSubmit` hooks fire, and the plugin's MCP server connects (with `AGENT_FEEDS_HARNESS=codex` from the shared root `mcp_config.json`). The hook output schema still has no additionalContext channel, so `hooks/drain.mjs --spool` appends drained events to a spool file; the MCP server's `feeds_check` merges spool contents back before draining the queue, so the spool is a channel, not a dead end. When Codex ships a context-injecting hook output, drop `--spool` and reuse the Claude path. Set `wake.codex` to `["codex", "exec", "resume", "{sessionId}"]` in the same config file for best-effort wake. Without a verified Stop hook, the busy heartbeat can delay a wake by five minutes.
+Set `{"wake":{"codex":true}}` in `~/.config/agent-feeds/config.json` and start an interactive session with the plugin enabled. A legacy `wake.codex` command array enables push but no longer runs the command.
 
-Verified live (codex 0.177.1): hooks fire (`hook: SessionStart`, `hook: UserPromptSubmit Completed`), the plugin's MCP server boots, `feeds_status`/`feeds_check` deliver events, and the hook→spool→`feeds_check` merge round-trip proven by driving the real pieces (server + hook script + `readSpool`).
+The plugin runs an asynchronous hook at session start and on prompt submission so resumed threads can reconnect. It uses the hook's session ID with `codex queue --thread <id> --message <text>`. Codex starts a turn when idle and queues a follow-up while busy. Only a wake feed can trigger delivery.
+
+Use `feeds_check` without push or when the queue command fails. A failed command returns the batch and stops that listener. The next prompt re-arms it, including after Codex's seven-day hook timeout.
+
+Messages larger than 64 KiB or containing a NUL cannot travel reliably as one command argument. The hook returns the batch to the runner and queues a short notice to call `feeds_check` instead.
 
 ## Antigravity
 

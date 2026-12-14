@@ -17,4 +17,11 @@ Keep the stream transcript, including session IDs. The module must load: a hooks
 - `packages/mcp/src/index.ts`: wake configuration and session binding.
 - `packages/core/src/control.ts` and `runner.ts`: long poll, reservation and receipt.
 
-Codex still uses the command wake loop. A Claude drive does not prove Codex wake.
+## Codex live push
+
+1. Use a scratch `CODEX_HOME` with authentication, `XDG_CACHE_HOME` and `XDG_CONFIG_HOME`. Use the controlled source above and export `AGENT_FEEDS_PATH`.
+2. Set `{"wake":{"codex":true}}` in `$XDG_CONFIG_HOME/agent-feeds/config.json`. Copy `marketplace/` and replace only `npx -y @dougbots/agent-feeds-mcp` in `codex.mcp.json` with `node <absolute-built-entry>`. Keep the shell and environment bindings.
+3. Run `codex plugin marketplace add <copy>` and `codex plugin add agent-feeds@agent-feeds`. Launch interactive Codex from a neutral directory with the plugin hooks trusted.
+4. Ask Codex to quote incoming feed XML. After it settles, append a record to the feed file. Verify that the open thread quotes the record without another prompt.
+5. Ask Codex to run a long command. Append a second record while the command runs. Verify one follow-up in the same thread after the current turn finishes.
+6. Disable push, restart, and verify that `feeds_check` can still retrieve the queued XML. Save transcript excerpts and remove the scratch credentials.

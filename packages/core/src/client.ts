@@ -105,6 +105,7 @@ export async function readSpool(pid?: number): Promise<FeedEvent[]> {
             typeof parsed.receivedAt === 'string' ? parsed.receivedAt : new Date().toISOString(),
         }
         if (typeof parsed.from === 'string') event.from = parsed.from
+        if (typeof parsed.instanceId === 'string') event.instanceId = parsed.instanceId
         if (typeof parsed.data === 'object' && parsed.data !== null && !Array.isArray(parsed.data)) {
           event.data = parsed.data as Record<string, unknown>
         }

@@ -55,7 +55,7 @@ describe('readSpool', () => {
       await appendFile(
         file,
         [
-          JSON.stringify({ feed: 'inbox', text: 'first', from: 'a', receivedAt: 't1' }),
+          JSON.stringify({ feed: 'inbox', text: 'first', from: 'a', receivedAt: 't1', instanceId: 'feed:inbox[room=a]' }),
           '{torn json',
           JSON.stringify({ feed: 'inbox', text: 'second' }),
         ].join('\n') + '\n',
@@ -63,7 +63,7 @@ describe('readSpool', () => {
 
       const events = await readSpool(pid)
       expect(events).toHaveLength(2)
-      expect(events[0]).toEqual({ feed: 'inbox', text: 'first', from: 'a', receivedAt: 't1' })
+      expect(events[0]).toEqual({ feed: 'inbox', text: 'first', from: 'a', receivedAt: 't1', instanceId: 'feed:inbox[room=a]' })
       expect(events[1]!.from).toBeUndefined()
 
       // The file is consumed by the read.

@@ -5,7 +5,7 @@ One plugin directory, four harness manifest sets, one MCP server underneath:
 | Harness | Manifest | Delivery |
 |---|---|---|
 | Claude Code | `.claude-plugin/plugin.json` + `hooks/hooks.json` | MCP tools, hook context and opt-in live push |
-| Codex | `.codex-plugin/plugin.json` + `hooks/codex.json` | MCP tools + spooled hook delivery |
+| Codex | `.codex-plugin/plugin.json` + `hooks/codex.json` | MCP tools and opt-in live push |
 | Antigravity | `.antigravity-plugin/plugin.json` + `mcp_config.json` + `sidecars/feed-poller/` | MCP tools + sidecar push |
 | pi / OpenCode | separate npm packages (`packages/pi`, `packages/opencode`) | in-process runner + push/poll tools |
 
@@ -45,5 +45,5 @@ Then enable the sidecar in `~/.gemini/config/config.json`:
 
 ## Known gaps (v0 scaffold)
 
-- Codex hook output has no context-injection channel; drained events spool to disk and reach the model via `feeds_check`.
+- Codex: set `{"wake":{"codex":true}}` in `~/.config/agent-feeds/config.json`. The plugin queues wake events in the open thread. Without push, use `feeds_check`.
 - The Antigravity sidecar's conversation discovery and push calls need a live drive to verify.

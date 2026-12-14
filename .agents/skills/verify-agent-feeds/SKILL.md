@@ -95,7 +95,7 @@ claude -p "Quote any <feed> elements injected into your context, verbatim. Do no
   --settings /tmp/opencode/feeds-verify/hooks-settings.json
 ```
 
-**Codex** (MCP tools + hook/spool round-trip — see Gotchas):
+**Codex** (MCP tools and optional live push):
 
 ```sh
 mkdir -p ~/.cache/agent-feeds-test/codex-home
@@ -114,7 +114,7 @@ timeout 240 env CODEX_HOME=~/.cache/agent-feeds-test/codex-home \
   codex exec --skip-git-repo-check "Call feeds_status, then feeds_check. Report each row and event text verbatim."
 ```
 
-Plugin path (real install, proven on codex 0.177.1): add the marketplace + plugin into the scratch home, run from a **neutral cwd** with `--dangerously-bypass-hook-trust` so hooks fire. The plugin server uses XDG manifest discovery (codex does not forward `AGENT_FEEDS_PATH` to plugin MCP servers), so stage the ticking manifest at `~/.config/agent-feeds/feeds/feeds.json`. Watch the spool round-trip: `~/.cache/agent-feeds/spool-<pid>.json` appears after the UserPromptSubmit hook, then `feeds_check` merges and clears it.
+For plugin delivery, use the [Codex live drive](features/idle-wake.md#codex-live-push) in an interactive session.
 
 **OpenCode** (in-process adapter, V2 tool registration):
 
@@ -207,7 +207,7 @@ observable end state (the model reporting real events), and the evidence survive
 cleanup. A failed doctor, a missing dist, or a session that cannot isolate (second
 MCP session while one is live) blocks the claim — report the blocker, never report
 the work as done. When a change cannot be proven through a real session (e.g.
-Antigravity or the codex hook/spool path, which need plugin installs), say so in
+Antigravity or the Codex queue path, which need plugin installs), say so in
 the report; passing unit tests do not substitute.
 
 ## Gotchas (each one cost a live drive)
@@ -233,9 +233,7 @@ the report; passing unit tests do not substitute.
   `npx -y @dougbots/agent-feeds-mcp` exit 127 silently — the MCP server never
   connects and no error reaches the transcript. Run codex drives from a neutral
   cwd (`/tmp/...`).
-- **Codex does not forward env to plugin MCP servers:** a plugin-driven session
-  cannot be pointed at `AGENT_FEEDS_PATH`; it uses XDG discovery. Keep the
-  user-scope manifest clean or the drive drains the wrong feed.
+- **Codex forwards only named variables** to plugin servers. `codex.mcp.json` lists the XDG directories and feed paths.
 - **Codex exec needs `--dangerously-bypass-hook-trust`** for plugin hooks to
   fire; without it hooks are silently skipped.
 

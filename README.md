@@ -62,7 +62,7 @@ docs/                architecture, manifests reference, adapters
 | Harness | Delivery | Mechanism |
 |---|---|---|
 | Claude Code | live push (opt-in), hook injection, poll | Submit a prompt when idle or append to the current turn |
-| Codex | poll (+ spooled hook drain) | MCP tools; hook output spools into the queue |
+| Codex | live push (opt-in), poll | [Queue events in the open thread](docs/adapters.md#codex) |
 | Antigravity | push + poll | feed-poller sidecar + MCP tools |
 | pi | push + poll | in-process extension (`sendUserMessage`) |
 | OpenCode | poll | in-process plugin tools |
