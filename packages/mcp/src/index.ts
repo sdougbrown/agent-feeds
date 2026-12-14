@@ -155,6 +155,14 @@ async function main(): Promise<void> {
     },
   )
 
+  let legacySpool: FeedEvent[] = []
+  const statusText = () => {
+    const status = renderStatus(runner.status())
+    return legacySpool.length > 0
+      ? `${status}\nLegacy spool: ${legacySpool.length} pending (feeds_check only)`
+      : status
+  }
+
   server.registerTool(
     'feeds_status',
     {
@@ -164,15 +172,10 @@ async function main(): Promise<void> {
       inputSchema: {},
     },
     async () => {
-      const rows = runner.status()
-      if (rows.length === 0) {
-        return { content: [{ type: 'text', text: 'No feeds are configured.' }] }
-      }
-      return { content: [{ type: 'text', text: renderStatus(rows) }] }
+      return { content: [{ type: 'text', text: statusText() }] }
     },
   )
 
-  let legacySpool: FeedEvent[] = []
   let checking: Promise<void> = Promise.resolve()
   server.registerTool(
     'feeds_check',
@@ -230,7 +233,7 @@ async function main(): Promise<void> {
     'feeds-status',
     'feeds://status',
     async () => {
-      return { contents: [{ uri: 'feeds://status', text: renderStatus(runner.status()), mimeType: 'text/plain' }] }
+      return { contents: [{ uri: 'feeds://status', text: statusText(), mimeType: 'text/plain' }] }
     },
   )
 

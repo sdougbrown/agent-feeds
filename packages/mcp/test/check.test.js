@@ -28,6 +28,8 @@ async function drive(events, harness, run, optional = false) {
   try {
     await client.connect(transport)
     const check = async feed => (await client.callTool({ name: 'feeds_check', arguments: feed ? { feed } : {} })).content[0].text
+    const readStatus = async () => (await client.callTool({ name: 'feeds_status', arguments: {} })).content[0].text
+    const statusResource = async () => (await client.readResource({ uri: 'feeds://status' })).contents[0].text
     const subscribe = async (feed, room) => (await client.callTool({ name: 'feeds_subscribe', arguments: { feed, scope: { room } } })).content[0].text.replace('Subscribed: ', '')
     const spool = async records => {
       const folder = join(dir, 'agent-feeds')
@@ -36,7 +38,7 @@ async function drive(events, harness, run, optional = false) {
     }
     const deadline = Date.now() + 5000
     while (!optional && Object.keys(events).length) {
-      const status = (await client.callTool({ name: 'feeds_status', arguments: {} })).content[0].text
+      const status = await readStatus()
       if (Object.entries(events).every(([name, records]) => status.split('\n').some(line => line.startsWith(`${name}:`) && line.includes(`queued: ${records.length}`)))) break
       if (Date.now() > deadline) throw new Error(`Feed events did not arrive: ${status}`)
       await new Promise(resolve => setTimeout(resolve, 25))
@@ -44,13 +46,13 @@ async function drive(events, harness, run, optional = false) {
     const waitFor = async (id, count) => {
       const deadline = Date.now() + 5000
       while (true) {
-        const status = (await client.callTool({ name: 'feeds_status', arguments: {} })).content[0].text
+        const status = await readStatus()
         if (status.split('\n').some(line => line.startsWith(`${id}:`) && line.includes(`queued: ${count}`))) return
         if (Date.now() > deadline) throw new Error(`Feed events did not arrive: ${status}`)
         await new Promise(resolve => setTimeout(resolve, 25))
       }
     }
-    await run({ check, spool, subscribe, waitFor })
+    await run({ check, spool, subscribe, waitFor, readStatus, statusResource })
   } finally {
     await client.close()
     await rm(dir, { recursive: true, force: true })
@@ -105,7 +107,12 @@ it('delivers a record that exactly fills the byte budget before later records', 
 })
 
 it('pages legacy spool records and leaves unrelated feeds for a later scoped check', async () => {
-  await drive({}, 'codex', async ({ check, spool }) => {
+  await drive({}, 'codex', async ({ check, spool, readStatus, statusResource }) => {
+    const status = async () => {
+      const text = await readStatus()
+      expect(await statusResource()).toBe(text)
+      return text
+    }
     await spool([
       { feed: 'alpha', text: 'a'.repeat(150000) },
       { feed: 'alpha', text: 'b'.repeat(150000) },
@@ -115,8 +122,11 @@ it('pages legacy spool records and leaves unrelated feeds for a later scoped che
     expect(Buffer.byteLength(first)).toBeLessThanOrEqual(limit)
     expect(first).toContain('a'.repeat(100))
     expect(first).not.toContain('beta-spooled')
+    expect(await status()).toContain('Legacy spool: 2 pending')
     expect(await check('alpha')).toContain('b'.repeat(100))
+    expect(await status()).toContain('Legacy spool: 1 pending')
     expect(await check('beta')).toContain('beta-spooled')
+    expect(await status()).not.toContain('Legacy spool:')
   })
 })
 
