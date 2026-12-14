@@ -1,7 +1,6 @@
 import { spawn as nodeSpawn } from 'node:child_process'
 
 import { renderFeedElement } from './protocol.js'
-import type { FeedEvent } from './types.js'
 import type { FeedRunner } from './runner.js'
 
 /**
@@ -49,7 +48,7 @@ export function startWakeLoop(runner: FeedRunner, options: WakeLoopOptions): Wak
     if (sessionId === null) return // nothing to resume into; events wait for polls
     if (options.isBusy() && Date.now() - options.lastHeartbeatAt() < staleMs) return
 
-    const events: FeedEvent[] = runner.drain()
+    const { events, restore } = runner.takeBatch()
     if (events.length === 0) return
     const body = events.map(renderFeedElement).join('\n')
     const command = options.command.map((arg) => arg.replaceAll('{sessionId}', sessionId))
@@ -63,7 +62,7 @@ export function startWakeLoop(runner: FeedRunner, options: WakeLoopOptions): Wak
       },
       (error) => {
         // Put the events back: a failed wake must not swallow delivery.
-        runner.requeue(events)
+        restore()
         log(`wake failed, events requeued: ${error instanceof Error ? error.message : String(error)}`)
       },
     )

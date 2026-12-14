@@ -28,7 +28,7 @@ Install the plugin and set this in `~/.config/agent-feeds/config.json` (or under
 {"wake":{"claude":true}}
 ```
 
-Restart Claude Code. A nonempty legacy command array also enables live push. The plugin no longer runs that command or uses its flags.
+Restart Claude Code. A nonempty legacy command array containing only strings also enables live push. The plugin no longer runs that command or uses its flags.
 
 - A feed with `on_idle: "wake"` (the default) can start a turn. A `hold` feed waits for a wake, a prompt, or `feeds_check`.
 - Like [Avenor](https://github.com/sdougbrown/avenor/blob/main/marketplace/plugins/avenor/hooks/register.js), the plugin submits a prompt when idle and appends input during a main turn. A subagent does not change that choice.

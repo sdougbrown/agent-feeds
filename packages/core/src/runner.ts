@@ -325,6 +325,10 @@ export class FeedRunner {
     }
     if (signal.aborted || !ready()) return null
 
+    return this.takeBatch()
+  }
+
+  takeBatch() {
     const batches = Array.from(this.instances.values(), instance => ({
       instance, events: this.drainInstance(instance),
     }))
@@ -341,11 +345,7 @@ export class FeedRunner {
     }
   }
 
-  /**
-   * Put drained events back at the front of their queues, in order — the
-   * wake layer's undo when a resume fails to spawn. Without this, a failed
-   * wake would swallow the events it drained.
-   */
+  /** Put events at the front of the queues for their feed names, in order. */
   requeue(events: FeedEvent[]): void {
     // The queue is FIFO with no prepend; drain everything, interleave, and
     // put it all back so the requeued events land ahead of the rest.
