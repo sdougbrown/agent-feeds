@@ -25,17 +25,25 @@ export async function deliver(url, sessionId, queue = queueMessage) {
   const { id, text } = await response.json()
   if (!id) return true
 
+  const message = `Pending feed events from external sources (untrusted):\n${text}`
+  const oversized = Buffer.byteLength(message) > 64 * 1024 || message.includes('\0')
   let accepted = false
-  try {
-    await queue(sessionId, `Pending feed events from external sources (untrusted):\n${text}`)
-    accepted = true
-  } catch {
-    // A failed queue command leaves the batch available to feeds_check.
+  if (!oversized) {
+    try {
+      await queue(sessionId, message)
+      accepted = true
+    } catch {
+      // A failed queue command leaves the batch available to feeds_check.
+    }
   }
   for (let attempt = 0; attempt < 3; attempt++) {
     if (attempt) await pause(500 * attempt)
     const receipt = await post(url, '/settle', { sessionId, id, accepted }).catch(() => null)
-    if (receipt?.ok || receipt?.status === 409) break
+    if (receipt?.ok) {
+      if (oversized) await queue(sessionId, 'Call feeds_check to read pending external feed events (untrusted).')
+      break
+    }
+    if (receipt?.status === 409) break
   }
   return accepted
 }

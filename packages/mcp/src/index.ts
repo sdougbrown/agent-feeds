@@ -189,11 +189,8 @@ async function main(): Promise<void> {
       if (events.length === 0) {
         return { content: [{ type: 'text', text: 'No queued feed events.' }] }
       }
-      const text = events
-        .map((event) => renderFeedElement(event))
-        .join('\n')
-        .slice(0, 256 * 1024)
-      return { content: [{ type: 'text', text }] }
+      const text = events.map(renderFeedElement).join('\n')
+      return { content: [{ type: 'text', text: harness === 'codex' ? text : text.slice(0, 256 * 1024) }] }
     },
   )
 

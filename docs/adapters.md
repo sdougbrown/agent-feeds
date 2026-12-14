@@ -40,7 +40,9 @@ Set `{"wake":{"codex":true}}` in `~/.config/agent-feeds/config.json` and start a
 
 The plugin runs an asynchronous hook at session start and on prompt submission so resumed threads can reconnect. It uses the hook's session ID with `codex queue --thread <id> --message <text>`. Codex starts a turn when idle and queues a follow-up while busy. Only a wake feed can trigger delivery.
 
-Use `feeds_check` without push or when the queue command fails. A failed command returns the batch and stops that listener. The next prompt re-arms it. The hook does not launch `codex exec resume` or wait for the busy heartbeat to expire.
+Use `feeds_check` without push or when the queue command fails. A failed command returns the batch and stops that listener. The next prompt re-arms it, including after Codex's seven-day hook timeout.
+
+Messages larger than 64 KiB or containing a NUL cannot travel reliably as one command argument. The hook returns the batch to the runner and queues a short notice to call `feeds_check` instead.
 
 ## Antigravity
 

@@ -31,6 +31,16 @@ it('hands one batch to its Codex thread and restores it if the queue refuses it'
     await deliver(control.url, id, async (...args) => calls.push(args))
     expect(calls).toEqual([[id, 'Pending feed events from external sources (untrusted):\n<feed name="inbox" from="peer">hello &amp; goodbye</feed>']])
     expect(runner.drain()).toEqual([])
+
+    const large = { ...event, text: '🌊'.repeat(80_000) }
+    runner.requeue([large, event])
+    const notices = []
+    await deliver(control.url, id, async (_, text) => {
+      notices.push(text)
+      expect(runner.drain()).toEqual([large, event])
+    })
+    expect(notices).toHaveLength(1)
+    expect(notices[0].includes('feeds_check')).toBe(true)
   } finally {
     await Promise.all([control.close(), other.close()])
     await rm(directory, { recursive: true, force: true })
