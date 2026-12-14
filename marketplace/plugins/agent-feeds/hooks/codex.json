@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${PLUGIN_ROOT}/hooks/codex.mjs\"",
+            "command": "exec node \"${PLUGIN_ROOT}/hooks/codex.mjs\"",
             "async": true,
             "timeout": 604800
           }
@@ -18,7 +18,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${PLUGIN_ROOT}/hooks/codex.mjs\"",
+            "command": "exec node \"${PLUGIN_ROOT}/hooks/codex.mjs\"",
             "async": true,
             "timeout": 604800
           }

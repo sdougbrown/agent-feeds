@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs'
 import { setTimeout as pause } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
-import { heartbeat, parentChain, readControlStateFile, sessionStateFile } from './feed-format.mjs'
+import { join } from 'node:path'
+import { readControlStateFile, stateDir } from './feed-format.mjs'
 
 export async function queueMessage(id, text, run = promisify(execFile)) {
   await run('codex', ['queue', '--thread', id, '--message', text], { timeout: 10_000 })
@@ -39,25 +40,27 @@ export async function deliver(url, sessionId, queue = queueMessage) {
   return accepted
 }
 
+export async function connect(sessionId, hostPid, directory = stateDir()) {
+  const state = await readControlStateFile(join(directory, `codex-${hostPid}.json`))
+  if (!state || !/^http:\/\/127\.0\.0\.1:\d+$/.test(state.url)) return null
+  const response = await post(state.url, '/heartbeat', { sessionId, ppidChain: [hostPid] })
+  if (!response.ok || !(await response.json()).ok) return null
+  return state.live ? state.url : false
+}
+
 async function listen(sessionId) {
   if (typeof sessionId !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(sessionId)) return
-  const chain = await parentChain()
-  const file = sessionStateFile(sessionId)
   let deadline = Date.now() + 30_000
   while (Date.now() < deadline) {
-    if (await heartbeat(sessionId, false, chain)) {
-      const state = await readControlStateFile(file)
-      if (state?.sessionId === sessionId && /^http:\/\/127\.0\.0\.1:\d+$/.test(state.url)) {
-        if (!state.live) return
-        try {
-          while (await deliver(state.url, sessionId)) {
-            deadline = Date.now() + 30_000
-          }
-          return
-        } catch {
-          // The MCP server may have restarted. Rediscover the session binding.
-        }
+    try {
+      const url = await connect(sessionId, process.ppid)
+      if (url === false) return
+      if (url) {
+        while (await deliver(url, sessionId)) deadline = Date.now() + 30_000
+        return
       }
+    } catch {
+      // The MCP server may have restarted. Rediscover the session binding.
     }
     await pause(500)
   }

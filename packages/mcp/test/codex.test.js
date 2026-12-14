@@ -1,21 +1,30 @@
 import { expect, it } from 'bun:test'
 import { randomUUID } from 'node:crypto'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { startControlServer } from '../../core/src/control.ts'
 import { FeedRunner } from '../../core/src/runner.ts'
-import { deliver, queueMessage } from '../../../marketplace/plugins/agent-feeds/hooks/codex.mjs'
+import { connect, deliver, queueMessage } from '../../../marketplace/plugins/agent-feeds/hooks/codex.mjs'
 
 const id = randomUUID()
 const event = { feed: 'inbox', text: 'hello & goodbye', from: 'peer', receivedAt: '' }
 
 it('hands one batch to its Codex thread and restores it if the queue refuses it', async () => {
   const runner = new FeedRunner([{ name: 'inbox', maxPending: 4, onIdle: 'wake' }])
-  const control = await startControlServer(runner, { session: { live: true } })
+  const directory = await mkdtemp(join(tmpdir(), 'codex-live-'))
+  const session = { hostPid: 123, live: true }
+  const control = await startControlServer(runner, { session, directory })
+  const other = await startControlServer(new FeedRunner([]), { session: { ...session, hostPid: 456 }, directory })
   const post = (path, body) => fetch(control.url + path, { method: 'POST', body: JSON.stringify(body) })
   try {
     runner.requeue([event])
-    expect((await post('/poll', {sessionId: id})).status).toBe(403)
-    await post('/heartbeat', { sessionId: id, ppidChain: [process.ppid] })
-    expect((await post('/poll', {sessionId: randomUUID()})).status).toBe(403)
+    expect((await post('/poll', { sessionId: id })).status).toBe(403)
+    const foreign = await post('/heartbeat', { sessionId: 'wrong', ppidChain: [456, process.ppid] })
+    expect((await foreign.json()).ok).toBe(false)
+    expect(await connect(id, 123, directory)).toBe(control.url)
+    expect(await connect('sibling', 456, directory)).toBe(other.url)
+    expect((await post('/poll', { sessionId: randomUUID() })).status).toBe(403)
     await deliver(control.url, id, async () => { throw new Error('queue failed') })
     expect(runner.pending).toBe(1)
     const calls = []
@@ -23,7 +32,8 @@ it('hands one batch to its Codex thread and restores it if the queue refuses it'
     expect(calls).toEqual([[id, 'Pending feed events from external sources (untrusted):\n<feed name="inbox" from="peer">hello &amp; goodbye</feed>']])
     expect(runner.drain()).toEqual([])
   } finally {
-    await control.close()
+    await Promise.all([control.close(), other.close()])
+    await rm(directory, { recursive: true, force: true })
   }
 })
 

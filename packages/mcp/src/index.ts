@@ -80,8 +80,9 @@ async function main(): Promise<void> {
 
   const wake = loadWake()
   const claudeId = harness === 'claude' ? process.env.CLAUDE_CODE_SESSION_ID : undefined
+  const hostPid = harness === 'codex' ? Number(process.env.AGENT_FEEDS_HOST_PID) : undefined
   const control = await startControlServer(runner, {
-    session: claudeId || harness === 'codex' ? { id: claudeId, live: Boolean(wake) } : undefined,
+    session: claudeId || hostPid ? { id: claudeId, hostPid, live: Boolean(wake) } : undefined,
   })
   log(`control server at ${control.url}`)
 
