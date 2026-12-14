@@ -197,8 +197,13 @@ export async function startControlServer(
           const signal = AbortSignal.any([shutdown.signal, closed.signal, AbortSignal.timeout(2000)])
           const batch = await runner.takeWake(signal)
           if (!batch) return respond(200, {})
+          if (shutdown.signal.aborted) {
+            batch.restore()
+            return respond(200, {})
+          }
           const id = randomUUID()
           const timer = setTimeout(() => {
+            if (pending?.id !== id) return
             pending = undefined
             batch.restore()
           }, 30_000)
@@ -328,7 +333,12 @@ export async function startControlServer(
     },
     close: async () => {
       shutdown.abort()
-      if (pending) clearTimeout(pending.timer)
+      if (pending) {
+        const batch = pending
+        pending = undefined
+        clearTimeout(batch.timer)
+        batch.restore()
+      }
       await published
       if ((await readControlState(stateFile))?.url === url) await fs.rm(stateFile, { force: true })
       if (sessionFile !== null) await fs.rm(sessionFile, { force: true })

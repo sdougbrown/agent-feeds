@@ -100,6 +100,7 @@ interface FeedInstance {
  */
 export class FeedRunner {
   private readonly wakes = new EventEmitter()
+  private stopGeneration = 0
   private readonly declared = new Map<string, FeedEntry>()
   private readonly instances = new Map<string, FeedInstance>()
   private readonly options: FeedRunnerOptions
@@ -157,6 +158,7 @@ export class FeedRunner {
 
   /** Stop every instance, cancel pending restarts, and clear queues. */
   stop(): void {
+    this.stopGeneration += 1
     for (const instance of this.instances.values()) {
       instance.stopped = true
       if (instance.restartTimer) {
@@ -348,12 +350,14 @@ export class FeedRunner {
   }
 
   takeBatch() {
+    const stopGeneration = this.stopGeneration
     const batches = Array.from(this.instances.values(), instance => ({
       instance, events: this.drainInstance(instance),
     }))
     return {
       events: batches.flatMap(batch => batch.events),
       restore: () => {
+        if (this.stopGeneration !== stopGeneration) return
         for (const { instance, events } of batches) {
           if (this.instances.get(instance.id) === instance) this.prepend(instance, events)
         }

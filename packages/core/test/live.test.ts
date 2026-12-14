@@ -16,6 +16,78 @@ const entry: FeedEntry = {
   source: 'test',
 }
 
+it('restores an unacknowledged batch once on close ahead of newer inputs', async () => {
+  const sessionId = randomUUID()
+  const runner = new FeedRunner([entry, { ...entry, name: 'quiet', onIdle: 'hold' }])
+  const server = await startControlServer(runner, { session: { id: sessionId, live: true } })
+  const post = (path: string, body = {}) => fetch(server.url + path, {
+    method: 'POST', body: JSON.stringify({ sessionId, ...body }),
+  })
+  try {
+    runner.requeue([{ feed: 'clock', text: 'old', receivedAt: '' }, { feed: 'quiet', text: 'held', receivedAt: '' }])
+    const { id } = await (await post('/poll')).json() as { id: string }
+    runner.requeue([{ feed: 'clock', text: 'new', receivedAt: '' }])
+    await server.close()
+    await server.close()
+    expect(runner.drain().map(event => event.text)).toEqual(['old', 'new', 'held'])
+    expect(await post('/settle', { id, accepted: false }).catch(() => null)).toBeNull()
+    expect(runner.drain()).toEqual([])
+  } finally {
+    runner.stop()
+    await server.close()
+  }
+})
+
+it('discards an unacknowledged batch when the runner stops before close', async () => {
+  const sessionId = randomUUID()
+  const runner = new FeedRunner([entry])
+  const server = await startControlServer(runner, { session: { id: sessionId, live: true } })
+  try {
+    runner.requeue([{ feed: 'clock', text: 'old', receivedAt: '' }])
+    const response = await fetch(server.url + '/poll', { method: 'POST', body: JSON.stringify({ sessionId }) })
+    const batch = await response.json() as { id?: string }
+    expect(batch.id).toEqual(expect.any(String))
+    expect(batch.id).not.toBe('')
+    runner.stop()
+    await server.close()
+    expect(runner.drain()).toEqual([])
+  } finally {
+    runner.stop()
+    await server.close()
+  }
+})
+
+it('restores a batch taken while close interrupts a pending poll', async () => {
+  let release!: () => void
+  let taken!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const batchTaken = new Promise<void>(resolve => { taken = resolve })
+  class DelayedRunner extends FeedRunner {
+    override async takeWake(signal: AbortSignal) {
+      const batch = await super.takeWake(signal)
+      taken()
+      await gate
+      return batch
+    }
+  }
+  const sessionId = randomUUID()
+  const runner = new DelayedRunner([entry])
+  const server = await startControlServer(runner, { session: { id: sessionId, live: true } })
+  try {
+    runner.requeue([{ feed: 'clock', text: 'old', receivedAt: '' }])
+    const poll = fetch(server.url + '/poll', { method: 'POST', body: JSON.stringify({ sessionId }) })
+    await batchTaken
+    await server.close()
+    release()
+    await poll.catch(() => null)
+    expect(runner.drain().map(event => event.text)).toEqual(['old'])
+  } finally {
+    release()
+    runner.stop()
+    await server.close()
+  }
+})
+
 it('delivers only to the live session and returns rejected inputs to feeds_check', async () => {
   const sessionId = randomUUID()
   const runner = new FeedRunner([entry, { ...entry, name: 'quiet', onIdle: 'hold' }])
