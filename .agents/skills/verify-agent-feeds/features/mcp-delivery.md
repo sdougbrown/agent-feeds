@@ -5,7 +5,7 @@
 - `feeds_status` — feed health, instance IDs, queued counts
 - `feeds_check` — drain queued events as `<feed>` elements
 - `feeds_subscribe` / `feeds_unsubscribe` — optional-feed instance lifecycle
-  (8-instance cap, `once` end condition, idempotent re-subscribe)
+  (32-instance default cap, `once` end condition, idempotent re-subscribe)
 
 ## How to get to it (user POV)
 

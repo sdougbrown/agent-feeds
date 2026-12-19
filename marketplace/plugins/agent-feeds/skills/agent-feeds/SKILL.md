@@ -46,7 +46,7 @@ Some feeds are declared optional: they appear in `feeds_status` as stopped, and 
 
 - `feeds_subscribe` with `{"feed": "<name>", "scope": {...}, "once": false}` — scope values must match the feed's declared schema (missing fields, unknown fields, and pattern mismatches are refused). Returns an instance ID like `feed:git-feedback[url=https%3A%2F%2Fgithub.com%2Forg%2Frepo%2Fpull%2F7]`.
 - `feeds_unsubscribe` with `{"id": "<instance-id>"}` when the work the feed watches is done. Already-queued events are still delivered.
-- At most 8 subscriptions run at once; `once: true` makes an instance stop itself after its first delivered input.
+- At most 32 subscriptions run at once by default; `once: true` makes an instance stop itself after its first delivered input.
 
 Events from subscribed instances arrive exactly like always-on feed events.
 

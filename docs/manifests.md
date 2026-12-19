@@ -90,7 +90,7 @@ An `optional: true` feed does not run until the model subscribes:
 
 - **Starting an instance:** `feeds_subscribe` with `{ "feed": "git-feedback", "scope": { "url": "..." } }`. Scope values are validated against the schema — missing fields, unknown fields, and pattern mismatches are refused.
 - **Instance identity:** `feed:<name>` unscoped, `feed:<name>[field=value;...]` with fields sorted by name and values query-escaped, plus `;once` inside the brackets when set. The same feed, scope, and end condition reaches the existing instance; a different one is a different instance.
-- **Instance cap:** at most 8 subscribed instances run at once. A ninth subscription is refused until one is stopped.
+- **Instance cap:** at most 32 subscribed instances run at once by default (configurable via `FeedRunnerOptions.maxSubscribed`). A subscription above the cap is refused until one is stopped.
 - **Stopping:** `feeds_unsubscribe` with the instance ID. Already-queued events are not withdrawn. Resubscribing a stopped instance starts it again.
 - **`once`:** an instance started with `once: true` stops itself after its first delivered input; that input still arrives. There is deliberately no `until_job` — see the design decisions in `docs/architecture.md`.
 - **Delivery:** each subscription has its own queue. A burst for one `git-feedback` URL cannot evict events for another, even when the sender is the same.
