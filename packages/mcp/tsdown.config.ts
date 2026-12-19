@@ -7,4 +7,6 @@ export default defineConfig({
   format: ['esm'],
   dts: true,
   fixedExtension: false,
+  // Keep declaration entry filenames unhashed (index.d.ts); rolldown-plugin-dts emits them through chunkFileNames.
+  hash: false,
 })
