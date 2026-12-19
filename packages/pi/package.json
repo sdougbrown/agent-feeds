@@ -1,6 +1,6 @@
 {
   "name": "@dougbots/agent-feeds-pi",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "type": "module",
   "description": "Pi extension that runs agent-feeds inside a Pi session and delivers events as they arrive.",
   "keywords": [
