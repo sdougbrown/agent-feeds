@@ -20,8 +20,8 @@ const RESTART_BACKOFF_CAP_MS = 60_000
 const RESTART_BACKOFF_RESET_MS = 60_000
 const STDERR_CAP_BYTES = 64 * 1024
 
-/** Maximum concurrently active subscribed instances (poo's cap). */
-export const MAX_SUBSCRIBED_INSTANCES = 8
+/** Default maximum concurrently active subscribed instances. */
+export const MAX_SUBSCRIBED_INSTANCES = 32
 
 const defaultLogger: RunnerLogger = () => {}
 
@@ -42,6 +42,8 @@ export interface FeedRunnerOptions {
    * `true` claims delivery — the event is consumed and removed from the poll
    * queue (poo's once-delivered semantics); returning void leaves it queued. */
   onEvent?: (event: FeedEvent) => boolean | void
+  /** Maximum concurrently active subscribed instances. Defaults to {@link MAX_SUBSCRIBED_INSTANCES}. */
+  maxSubscribed?: number
   logger?: RunnerLogger
 }
 
@@ -106,11 +108,22 @@ export class FeedRunner {
   private readonly options: FeedRunnerOptions
   private readonly log: RunnerLogger
   private readonly hostEnv: Record<string, string | undefined>
+  private readonly maxSubscribed: number
 
   constructor(entries: FeedEntry[], options: FeedRunnerOptions = {}) {
     this.options = options
     this.log = options.logger ?? defaultLogger
     this.hostEnv = options.hostEnv ?? process.env
+    if (options.maxSubscribed !== undefined) {
+      if (!Number.isInteger(options.maxSubscribed) || options.maxSubscribed < 1) {
+        throw new RangeError(
+          `maxSubscribed must be a positive integer, got ${String(options.maxSubscribed)}`,
+        )
+      }
+      this.maxSubscribed = options.maxSubscribed
+    } else {
+      this.maxSubscribed = MAX_SUBSCRIBED_INSTANCES
+    }
     for (const entry of entries) {
       this.declared.set(entry.name, entry)
       if (!entry.optional) {
@@ -187,8 +200,8 @@ export class FeedRunner {
    * Scope values are validated against the manifest schema: missing fields,
    * unknown fields, and pattern mismatches throw. Subscribing to the same
    * feed, scope, and end condition reaches the existing instance (starting
-   * it again if it was stopped or suspended). At most
-   * MAX_SUBSCRIBED_INSTANCES instances run at once.
+   * it again if it was stopped or suspended). At most `maxSubscribed`
+   * instances run at once (defaults to MAX_SUBSCRIBED_INSTANCES).
    *
    * Returns the instance ID (`feed:<name>` or `feed:<name>[...]`).
    */
@@ -215,9 +228,9 @@ export class FeedRunner {
     const active = [...this.instances.values()].filter(
       (i) => !i.fromManifest && (i.state === 'starting' || i.state === 'running' || i.state === 'restarting' || i.state === 'suspended'),
     )
-    if (active.length >= MAX_SUBSCRIBED_INSTANCES) {
+    if (active.length >= this.maxSubscribed) {
       throw new Error(
-        `instance cap reached (${MAX_SUBSCRIBED_INSTANCES}); unsubscribe one before subscribing another`,
+        `instance cap reached (${this.maxSubscribed}); unsubscribe one before subscribing another`,
       )
     }
 

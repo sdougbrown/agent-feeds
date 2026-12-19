@@ -238,7 +238,8 @@ describe('optional feeds', () => {
     await until(() => runner.status().find((r) => r.id === 'feed:sub')!.state === 'running')
   })
 
-  it('enforces the instance cap', () => {
+  it('enforces the default instance cap of 32', () => {
+    expect(MAX_SUBSCRIBED_INSTANCES).toBe(32)
     const entries: FeedEntry[] = []
     for (let i = 0; i < MAX_SUBSCRIBED_INSTANCES + 1; i++) {
       entries.push(optionalEntry({ name: `f${i}`, command: ['node', emitter, 'x'] }))
@@ -246,7 +247,24 @@ describe('optional feeds', () => {
     const runner = new FeedRunner(entries)
     runners.push(runner)
     for (let i = 0; i < MAX_SUBSCRIBED_INSTANCES; i++) runner.subscribe(`f${i}`)
-    expect(() => runner.subscribe(`f${MAX_SUBSCRIBED_INSTANCES}`)).toThrow(/instance cap/)
+    expect(() => runner.subscribe(`f${MAX_SUBSCRIBED_INSTANCES}`)).toThrow(/instance cap reached \(32\)/)
+  })
+
+  it('respects custom maxSubscribed option and rejects invalid values', () => {
+    const entries: FeedEntry[] = [
+      optionalEntry({ name: 'a', command: ['node', emitter, 'x'] }),
+      optionalEntry({ name: 'b', command: ['node', emitter, 'x'] }),
+      optionalEntry({ name: 'c', command: ['node', emitter, 'x'] }),
+    ]
+    const runner = new FeedRunner(entries, { maxSubscribed: 2 })
+    runners.push(runner)
+    runner.subscribe('a')
+    runner.subscribe('b')
+    expect(() => runner.subscribe('c')).toThrow(/instance cap reached \(2\)/)
+
+    for (const invalid of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() => new FeedRunner(entries, { maxSubscribed: invalid })).toThrow(RangeError)
+    }
   })
 
   it('status lists declared optional feeds and push hooks fire for instances', async () => {
