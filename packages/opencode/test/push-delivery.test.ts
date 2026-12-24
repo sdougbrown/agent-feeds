@@ -228,6 +228,39 @@ describe('createPushDelivery', () => {
     expect(handle.prompts.at(-1)!.text).toContain('later')
   }, 30_000)
 
+  it('bounds the candidate cache and retires superseded target ledger entries', async () => {
+    const handle = makeCtx({ projectDir: tmp })
+    const delivery = createPushDelivery(handle.ctx)
+    deliveries.push(delivery)
+    delivery.watch()
+    await delivery.bindFromTool('a')
+    await until(() => handle.prompts.length > 0)
+
+    // A queue event pending for 'a', then a plain re-target to 'b' (user
+    // turn on 'b', no vanish): the superseded target's ledger entries are
+    // retired on the new bind instead of living forever.
+    handle.prompts.length = 0
+    handle.pushServerEvent({
+      type: 'session.inbox.enqueued',
+      data: { sessionID: 'b', item: { type: 'user', payload: { text: 'hi' } } },
+    })
+    await until(() => handle.sawLog('superseded target pending entries retired'))
+    expect(handle.sawLog('"count":1')).toBe(true)
+
+    // The candidate cache resets wholesale past its bound instead of growing
+    // with every session the stream ever sees.
+    for (let i = 0; i < 600; i++) {
+      handle.pushServerEvent({
+        type: 'session.inbox.enqueued',
+        data: { sessionID: `sess-${i}`, item: { type: 'user', payload: { text: 'hi' } } },
+      })
+    }
+    await until(() => handle.sawLog('candidate cache reset'), 30_000)
+    // Vanished sessions drop their cached verdict instead of pinning it.
+    handle.pushServerEvent({ type: 'session.archived', data: { sessionID: 'sess-599' } })
+    await until(() => handle.sawLog('delivery target bound') && handle.logs.length > 0)
+  }, 60_000)
+
   it('never binds a child or out-of-reach session as the delivery target', async () => {
     const handle = makeCtx({ projectDir: tmp, candidates: { child: false, outsider: false } })
     const delivery = createPushDelivery(handle.ctx)

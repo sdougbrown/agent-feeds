@@ -348,7 +348,11 @@ export class FeedRunner {
 
   private prepend(instance: FeedInstance, events: FeedEvent[]): void {
     if (!events.length) return
-    const newer = instance.queue.drainAll()
+    // Held events stay in place: pulling them out with a bare drainAll() and
+    // re-enqueueing them after the restored batch would (a) evict restored
+    // events the model already saw once the cap fills with claims, and
+    // (b) reorder the claims behind later arrivals.
+    const newer = instance.queue.drainAllExcept((event) => instance.inFlight.has(event))
     for (const event of events) this.enqueue(instance, event)
     for (const event of newer) this.enqueue(instance, event)
   }

@@ -286,6 +286,48 @@ setTimeout(() => process.stdout.write(JSON.stringify({ text: 'second' }) + "\\n"
     expect(runner.status()[0]!.queued).toBe(0)
   }, 30_000)
 
+  it('restoring a rejected batch does not evict restored events behind in-flight claims', async () => {
+    let held = 0
+    let declined = 0
+    const releases: Array<(claimed: boolean) => void> = []
+    const gates = [0, 1].map(
+      () => new Promise<boolean>((resolve) => releases.push(resolve)),
+    )
+    const runner = new FeedRunner(
+      [entry({ name: 'restore-overflow', command: ['node', emitter, 'tick', 'clock', '60'], maxPending: 2 })],
+      {
+        onEvent: () => {
+          if (held < 2) {
+            held += 1
+            return gates[held - 1]
+          }
+          declined += 1
+          return false
+        },
+      },
+    )
+    runners.push(runner)
+    runner.start()
+    // Two claims hold the cap full; a third event queued behind them is the
+    // only drainable one.
+    await until(() => held === 2 && declined >= 1, 15_000)
+
+    // The model rejects the batch (control /settle accepted:false, settle
+    // timer, or shutdown): restore re-queues it behind the held claims.
+    const batch = runner.takeBatch()
+    expect(batch.events).toHaveLength(1)
+    batch.restore()
+    await new Promise((resolve) => setImmediate(resolve))
+
+    // The restored event must still be drainable — a bare drainAll() in
+    // prepend would pull the held claims out, re-enqueue them, and evict
+    // the restored event at the cap.
+    await until(() => runner.pending === 1, 15_000)
+    const drained = runner.drain()
+    expect(drained).toHaveLength(1)
+    for (const release of releases) release(false)
+  }, 30_000)
+
   it('a full queue still pushes every newly enqueued event to onEvent (overflow drops the oldest, not the new one)', async () => {
     const pushed: FeedEvent[] = []
     const runner = new FeedRunner(

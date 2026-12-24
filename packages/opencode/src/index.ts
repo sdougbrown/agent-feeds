@@ -175,7 +175,6 @@ export function createPushDelivery(ctx: any) {
       })
     }
   }
-  const candidateCache = new Map<string, boolean>()
   const controller = new AbortController()
 
   // A server plugin has no UI channel; the server log is the one output that
@@ -190,6 +189,20 @@ export function createPushDelivery(ctx: any) {
   const pluginDir: string = resolvePath(ctx.location?.directory ?? process.cwd())
   const projectDir: string = resolvePath(ctx.location?.project?.directory ?? pluginDir)
 
+  // The candidate cache grows with every session the event stream sees; a
+  // long-lived server would never shrink it, so it resets wholesale past the
+  // bound (a reset only costs fresh lookups) and drops entries for sessions
+  // that vanish.
+  const CANDIDATE_CACHE_BOUND = 512
+  const candidateCache = new Map<string, boolean>()
+  const setCandidate = (sessionID: string, ours: boolean): void => {
+    if (candidateCache.size >= CANDIDATE_CACHE_BOUND) {
+      candidateCache.clear()
+      log('info', 'candidate cache reset', { bound: CANDIDATE_CACHE_BOUND })
+    }
+    candidateCache.set(sessionID, ours)
+  }
+
   /** A session directory is in this plugin's reach when it is the plugin's own
    * directory or lives inside the plugin's project. */
   const inReach = (dir: string | undefined): boolean => {
@@ -203,13 +216,13 @@ export function createPushDelivery(ctx: any) {
     if (cached !== undefined) return cached
     // Fast path: the event's own location already rules the session out.
     if (eventDir !== undefined && !inReach(eventDir)) {
-      candidateCache.set(sessionID, false)
+      setCandidate(sessionID, false)
       return false
     }
     try {
       const info = await ctx.session.get({ sessionID })
       const ours = info != null && info.parentID == null && inReach(info.location?.directory)
-      candidateCache.set(sessionID, ours)
+      setCandidate(sessionID, ours)
       return ours
     } catch (error) {
       // Session vanished mid-lookup; do not cache — a later event retries.
@@ -314,8 +327,19 @@ export function createPushDelivery(ctx: any) {
    * so the orphan handoff cannot be skipped on either bind path. */
   async function bindTarget(sessionID: string, via: 'stream' | 'tool'): Promise<void> {
     if (targetSessionID === sessionID) return
+    const superseded = targetSessionID
     targetSessionID = sessionID
     log('info', 'delivery target bound', { sessionID, via })
+    // The superseded target can never be the vanish-branch subject again
+    // (it is no longer the target), so its pending ledger entries are dead
+    // weight — retire them on the new bind instead of growing forever.
+    if (superseded !== undefined) {
+      const retired = pendingByTarget.get(superseded)
+      if (retired !== undefined) {
+        pendingByTarget.delete(superseded)
+        log('info', 'superseded target pending entries retired', { sessionID: superseded, count: retired.length })
+      }
+    }
     await requeueOrphans(sessionID)
   }
 
@@ -357,14 +381,19 @@ export function createPushDelivery(ctx: any) {
                   await bindTarget(sessionID, 'stream')
                   await ensureRunner(sessionID)
                 }
-              } else if (sessionID === targetSessionID) {
-                // Target archived or deleted: stop pushing, keep the queue,
-                // and hold its unconsumed queue-mode events for the next
-                // bound target.
-                const pending = pendingByTarget.get(sessionID) ?? []
-                for (const event of pending) admitCapped(orphanedEvents, event, 'orphanedEvents')
-                pendingByTarget.delete(sessionID)
-                targetSessionID = undefined
+              } else if (event.type === 'session.archived' || event.type === 'session.deleted') {
+                // Vanished sessions can never be candidates again; drop the
+                // cached verdict instead of growing the map forever.
+                candidateCache.delete(sessionID)
+                if (sessionID === targetSessionID) {
+                  // Target archived or deleted: stop pushing, keep the queue,
+                  // and hold its unconsumed queue-mode events for the next
+                  // bound target.
+                  const pending = pendingByTarget.get(sessionID) ?? []
+                  for (const event of pending) admitCapped(orphanedEvents, event, 'orphanedEvents')
+                  pendingByTarget.delete(sessionID)
+                  targetSessionID = undefined
+                }
               }
             } catch (error) {
               // A failed lookup or runner start must not end target tracking;
@@ -399,6 +428,7 @@ export function createPushDelivery(ctx: any) {
       controller.abort()
       pendingByTarget.clear()
       orphanedEvents.length = 0
+      candidateCache.clear()
       active?.stop()
       active = null
     },
