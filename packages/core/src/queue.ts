@@ -1,3 +1,12 @@
+/** Result of {@link BoundedQueue.push}: whether the value itself entered the
+ * queue, and whether the cap forced an older item out to make room. */
+export interface PushOutcome {
+  /** True when the value itself is queued. False only when the cap is 0. */
+  enqueued: boolean
+  /** True when the cap dropped the oldest item to fit this value. */
+  droppedOldest: boolean
+}
+
 /**
  * A bounded FIFO queue that drops the oldest entry past its cap,
  * matching poo's `max_pending` semantics.
@@ -11,21 +20,33 @@ export class BoundedQueue<T> {
     return this.items.length
   }
 
-  /** Push a value; returns false when the value itself was dropped. */
-  push(value: T): boolean {
-    if (this.cap === 0) return false
-    let delivered = true
+  push(value: T): PushOutcome {
+    if (this.cap === 0) return { enqueued: false, droppedOldest: false }
+    let droppedOldest = false
     while (this.items.length >= this.cap) {
       this.items.shift()
-      delivered = false
+      droppedOldest = true
     }
     this.items.push(value)
-    return delivered
+    return { enqueued: true, droppedOldest }
   }
 
   drainAll(): T[] {
     const out = this.items
     this.items = []
+    return out
+  }
+
+  /** Drain every item the `keep` predicate does not hold back. Held-back
+   * items stay queued, in order — used for push claims still in flight. */
+  drainAllExcept(keep: (item: T) => boolean): T[] {
+    const out: T[] = []
+    const remaining: T[] = []
+    for (const item of this.items) {
+      if (keep(item)) remaining.push(item)
+      else out.push(item)
+    }
+    this.items = remaining
     return out
   }
 

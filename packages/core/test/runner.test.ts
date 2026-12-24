@@ -240,6 +240,57 @@ setTimeout(() => process.stdout.write(JSON.stringify({ text: 'second' }) + "\\n"
     expect(runner.drain()).toEqual([])
   }, 30_000)
 
+  it('a full queue still pushes every newly enqueued event to onEvent (overflow drops the oldest, not the new one)', async () => {
+    const pushed: FeedEvent[] = []
+    const runner = new FeedRunner(
+      [entry({ name: 'overflow-push', command: ['node', emitter, 'tick', 'clock', '150'], maxPending: 2 })],
+      { onEvent: (event) => { pushed.push(event) } },
+    )
+    runners.push(runner)
+    runner.start()
+    // At least three events: the cap drops the oldest, but every enqueued
+    // event must still reach the push consumer — a push-only flow cannot
+    // stall on a full queue.
+    await until(() => pushed.length >= 3, 15_000)
+    expect(pushed.length).toBeGreaterThanOrEqual(3)
+    runner.stop()
+  }, 30_000)
+
+  it('a drain landing while an async claim is in flight does not double-deliver the event', async () => {
+    let release: (claimed: boolean) => void = () => {}
+    const gate = new Promise<boolean>((resolve) => {
+      release = resolve
+    })
+    const runner = new FeedRunner([entry({ name: 'inflight-drain' })], { onEvent: () => gate })
+    runners.push(runner)
+    runner.start()
+    await until(() => runner.pending > 0, 15_000)
+    // The claim owns the event; a poll drain in the window returns nothing.
+    expect(runner.drain()).toEqual([])
+    release(false)
+    await gate
+    // Declined: the event returns to the drainable queue.
+    const drained = runner.drain()
+    expect(drained).toHaveLength(1)
+    expect(drained[0]!.text).toBe('hello')
+  }, 30_000)
+
+  it('a claimed-in-flight event never resurfaces in a drain after the claim resolves true', async () => {
+    let release: (claimed: boolean) => void = () => {}
+    const gate = new Promise<boolean>((resolve) => {
+      release = resolve
+    })
+    const runner = new FeedRunner([entry({ name: 'inflight-claim' })], { onEvent: () => gate })
+    runners.push(runner)
+    runner.start()
+    await until(() => runner.pending > 0, 15_000)
+    expect(runner.drain()).toEqual([])
+    release(true)
+    await gate
+    await until(() => runner.pending === 0, 15_000)
+    expect(runner.drain()).toEqual([])
+  }, 30_000)
+
   it('an async onEvent that declines leaves the event queued for poll delivery', async () => {
     let release: (claimed: boolean) => void = () => {}
     const gate = new Promise<boolean>((resolve) => {

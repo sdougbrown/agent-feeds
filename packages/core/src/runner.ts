@@ -78,6 +78,9 @@ interface FeedInstance {
   restartTimer: NodeJS.Timeout | null
   stopped: boolean
   queue: BoundedQueue<FeedEvent>
+  /** Push claims awaiting an async adapter decision, keyed by event. Drains
+   * hold these back until the claim resolves. */
+  inFlight: Set<FeedEvent>
   warnedNoDecider: boolean
   /** Warn-once flags and drop counter for the queue-overflow episode. */
   warnedOverflow: boolean
@@ -160,6 +163,7 @@ export class FeedRunner {
       restartTimer: null,
       stopped: true,
       queue: new BoundedQueue(entry.maxPending),
+      inFlight: new Set(),
       warnedNoDecider: false,
       warnedOverflow: false,
       droppedCount: 0,
@@ -316,15 +320,19 @@ export class FeedRunner {
   }
 
   private enqueue(instance: FeedInstance, event: FeedEvent): boolean {
-    if (instance.queue.push(event)) return true
-    instance.droppedCount += 1
-    if (!instance.warnedOverflow) {
-      instance.warnedOverflow = true
-      this.log('warn', 'queue overflow; dropping oldest inputs until drained', {
-        feed: instance.id,
-      })
+    const outcome = instance.queue.push(event)
+    if (outcome.droppedOldest) {
+      // The dropped item is the oldest queued one; the new event still
+      // entered the queue and must still reach push consumers.
+      instance.droppedCount += 1
+      if (!instance.warnedOverflow) {
+        instance.warnedOverflow = true
+        this.log('warn', 'queue overflow; dropping oldest inputs until drained', {
+          feed: instance.id,
+        })
+      }
     }
-    return false
+    return outcome.enqueued
   }
 
   private prepend(instance: FeedInstance, events: FeedEvent[]): void {
@@ -339,7 +347,9 @@ export class FeedRunner {
    * resets and the drop count reports what the episode discarded.
    */
   private drainInstance(instance: FeedInstance): FeedEvent[] {
-    const events = instance.queue.drainAll()
+    // Push claims still in flight are held back: they are not delivered by
+    // this drain, and the pending claim still owns them.
+    const events = instance.queue.drainAllExcept((event) => instance.inFlight.has(event))
     if (instance.warnedOverflow) {
       this.log('info', `queue overflow episode ended; ${instance.droppedCount} input(s) dropped unread`, {
         feed: instance.id,
@@ -639,13 +649,18 @@ export class FeedRunner {
         instance.queue.removeLast()
         instance.deliveredCount += 1
       } else if (isPromiseLike(handled)) {
+        // Reserve the event while the adapter decides: drains hold it back,
+        // so a feeds_check landing mid-claim cannot double-deliver it.
+        instance.inFlight.add(event)
         void Promise.resolve(handled).then(
           (claimed) => {
+            instance.inFlight.delete(event)
             if (claimed === true && instance.queue.remove(event)) {
               instance.deliveredCount += 1
             }
           },
           () => {
+            instance.inFlight.delete(event)
             this.log('debug', 'async push claim rejected; event stays queued', { feed: instance.id })
           },
         )

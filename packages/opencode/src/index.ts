@@ -147,6 +147,14 @@ function createPushDelivery(ctx: any) {
   let starting: Promise<void> | null = null
   let targetSessionID: string | undefined
   let disposed = false
+  // Serialized push admission: concurrent prompt round-trips could admit
+  // events to the inbox out of queue order.
+  let pushChain: Promise<unknown> = Promise.resolve()
+  // Queue-mode pushes admitted but not yet consumed, per target. A user turn
+  // on the target retires them; a target that disappears hands them to the
+  // next bound one.
+  const pendingByTarget = new Map<string, FeedEvent[]>()
+  const ORPHAN_PENDING_CAP = 32
   const candidateCache = new Map<string, boolean>()
   const controller = new AbortController()
 
@@ -224,21 +232,52 @@ function createPushDelivery(ctx: any) {
   async function pushEvent(event: FeedEvent): Promise<boolean> {
     const sessionID = targetSessionID
     if (sessionID === undefined) return false
-    try {
-      await ctx.session.prompt({
+    const delivery = event.delivery === 'steer' ? 'steer' : 'queue'
+    // Chain onto the previous push so admission order matches queue order.
+    const attempt = pushChain.then(() =>
+      ctx.session.prompt({
         sessionID,
         text: renderFeedElement(event),
         // OpenCode's inbox delivery maps onto poo's: steer injects at the
         // next step boundary (and wakes an idle session), queue holds the
         // event for a follow-up turn once the current one settles.
-        delivery: event.delivery === 'steer' ? 'steer' : 'queue',
-      })
-      return true
+        delivery,
+      }),
+    )
+    pushChain = attempt.catch(() => {})
+    try {
+      await attempt
     } catch (error) {
       // Refused (session gone, admission failed): the event stays queued and
       // remains drainable through feeds_check.
       log('warn', 'push refused; event stays queued', { sessionID, feed: event.feed, error: String(error) })
       return false
+    }
+    if (delivery === 'queue') {
+      // Admission is not consumption: the follow-up turn may never run if
+      // the target is archived or deleted. Keep the event until the target
+      // starts its next turn; a disappearing target hands it forward.
+      const pending = pendingByTarget.get(sessionID) ?? []
+      pending.push(event)
+      while (pending.length > ORPHAN_PENDING_CAP) pending.shift()
+      pendingByTarget.set(sessionID, pending)
+    }
+    return true
+  }
+
+  /** A new target takes over the still-pending queue-mode events of every
+   * target that vanished before consuming them. */
+  function requeueOrphans(newTarget: string): void {
+    const orphans: FeedEvent[] = []
+    for (const [sessionID, events] of pendingByTarget) {
+      if (sessionID !== newTarget) {
+        orphans.push(...events)
+        pendingByTarget.delete(sessionID)
+      }
+    }
+    for (const event of orphans) void pushEvent(event)
+    if (orphans.length > 0) {
+      log('info', 're-delivered pending events to new target', { count: orphans.length })
     }
   }
 
@@ -273,10 +312,14 @@ function createPushDelivery(ctx: any) {
                 // left. Every push renderer emits a leading `<feed ` element.
                 const text: unknown = data.item?.payload?.text
                 if (typeof text === 'string' && text.startsWith('<feed ')) continue
+                // A user turn is starting: queue-mode inbox items ahead of it
+                // have been consumed, so the target's pending entries retire.
+                pendingByTarget.delete(sessionID)
                 if (await isCandidate(sessionID, event.location?.directory)) {
                   if (targetSessionID !== sessionID) {
                     targetSessionID = sessionID
                     log('info', 'delivery target bound', { sessionID })
+                    requeueOrphans(sessionID)
                   }
                   await ensureRunner(sessionID)
                 }
@@ -296,17 +339,17 @@ function createPushDelivery(ctx: any) {
       })()
     },
 
-    /** Bind to a session that called a feeds tool. The candidate gate keeps
-     * child sessions from becoming the target (a finished subagent should not
-     * collect wakes), but the runner serves the whole location, so it starts
-     * even when the caller is not — or not yet — the target. */
+    /** Bind to a session that called a feeds tool. Only a validated target
+     * ever starts the runner: a child session or an out-of-project session
+     * must not construct it unbound, or `session:id` would never bind
+     * (feed children spawn once, at construction). Once a target exists,
+     * every session's tool call reaches the shared runner. */
     async bindFromTool(sessionID: string | undefined): Promise<void> {
       if (typeof sessionID !== 'string') return
       if (targetSessionID === undefined) {
-        if (await isCandidate(sessionID, undefined)) {
-          targetSessionID = sessionID
-          log('info', 'delivery target bound', { sessionID, via: 'tool' })
-        }
+        if (!(await isCandidate(sessionID, undefined))) return
+        targetSessionID = sessionID
+        log('info', 'delivery target bound', { sessionID, via: 'tool' })
       }
       await ensureRunner(sessionID)
     },
@@ -314,6 +357,7 @@ function createPushDelivery(ctx: any) {
     async stop() {
       disposed = true
       controller.abort()
+      pendingByTarget.clear()
       active?.stop()
       active = null
     },

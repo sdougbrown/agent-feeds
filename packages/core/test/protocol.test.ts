@@ -101,11 +101,11 @@ describe('renderFeedElement', () => {
 })
 
 describe('BoundedQueue', () => {
-  it('drops the oldest past the cap', () => {
+  it('drops the oldest past the cap while still enqueuing the new value', () => {
     const queue = new BoundedQueue<number>(2)
-    expect(queue.push(1)).toBe(true)
-    expect(queue.push(2)).toBe(true)
-    expect(queue.push(3)).toBe(false) // 3 delivered; 1 dropped
+    expect(queue.push(1)).toEqual({ enqueued: true, droppedOldest: false })
+    expect(queue.push(2)).toEqual({ enqueued: true, droppedOldest: false })
+    expect(queue.push(3)).toEqual({ enqueued: true, droppedOldest: true }) // 1 dropped; 3 queued
     expect(queue.size).toBe(2)
     expect(queue.drainAll()).toEqual([2, 3])
     expect(queue.size).toBe(0)
@@ -113,7 +113,7 @@ describe('BoundedQueue', () => {
 
   it('drops everything with a zero cap', () => {
     const queue = new BoundedQueue<number>(0)
-    expect(queue.push(1)).toBe(false)
+    expect(queue.push(1)).toEqual({ enqueued: false, droppedOldest: false })
     expect(queue.size).toBe(0)
   })
 })

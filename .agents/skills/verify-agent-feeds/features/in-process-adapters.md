@@ -63,8 +63,10 @@ returns "No queued feed events" (push claims delivery).
   `server password` line from serve output; `Authorization: Bearer` is refused.
 - OpenCode push targets the **most recently user-prompted session** in the
   plugin's project; events that arrive before any target exists stay queued
-  for `feeds_check`. A `feeds_check` racing an in-flight push can see the same
-  event once (the async claim removes it by identity afterwards).
+  for `feeds_check`. Only a validated target starts the runner, so
+  `session:id` always binds. In-flight push claims are reserved in core: a
+  `feeds_check` drain in the window cannot double-deliver the event the
+  push owns.
 - Pi: `-p` cannot answer the project-trust prompt — drive with `-e <path>`.
 - Pi's `execute(toolCallId, params, signal, onUpdate, ctx)` must return
   `{ content: [{ type: 'text', text }], details }` — a bare string renders empty.
