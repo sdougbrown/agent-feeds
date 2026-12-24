@@ -30,4 +30,29 @@ describe('BoundedQueue', () => {
     expect(drained).toHaveLength(1)
     expect(drained[0]).toBe(first)
   })
+
+  it('cap eviction skips items the keep predicate holds back (in-flight claims)', () => {
+    const held = { text: 'held' }
+    const queue = new BoundedQueue<{ text: string }>(2)
+    queue.push(held)
+    queue.push({ text: 'old' })
+    // Overflow: the oldest evictable item is the second one, not the held.
+    const outcome = queue.push({ text: 'new' }, (item) => item === held)
+    expect(outcome.droppedOldest).toBe(true)
+    const drained = queue.drainAllExcept((item) => item === held)
+    expect(drained.map((item) => item.text)).toEqual(['new'])
+    expect(queue.sizeExcept((item) => item === held)).toBe(0)
+    expect(queue.size).toBe(1) // the held item stays queued
+  })
+
+  it('push never steals a held item even when every queued item is held (cap exceeded instead)', () => {
+    const heldA = { text: 'a' }
+    const heldB = { text: 'b' }
+    const queue = new BoundedQueue<{ text: string }>(1)
+    queue.push(heldA)
+    const outcome = queue.push(heldB, (item) => item === heldA || item === heldB)
+    expect(outcome.droppedOldest).toBe(false)
+    expect(queue.size).toBe(2) // cap temporarily exceeded, nothing lost
+    expect(queue.sizeExcept(() => true)).toBe(0)
+  })
 })

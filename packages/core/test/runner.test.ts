@@ -250,6 +250,42 @@ setTimeout(() => process.stdout.write(JSON.stringify({ text: 'second' }) + "\\n"
     expect(runner.drain()).toEqual([])
   }, 30_000)
 
+  it('overflow eviction skips the event an async claim holds in flight', async () => {
+    let firstEvent: FeedEvent | undefined
+    let declined = 0
+    let release: (claimed: boolean) => void = () => {}
+    const gate = new Promise<boolean>((resolve) => {
+      release = resolve
+    })
+    const runner = new FeedRunner(
+      [entry({ name: 'inflight-overflow', command: ['node', emitter, 'first', 'tick', '60'], maxPending: 2 })],
+      {
+        onEvent: (event) => {
+          if (firstEvent === undefined) {
+            firstEvent = event
+            return gate
+          }
+          declined += 1
+          return false // later events stay queued, forcing overflow
+        },
+      },
+    )
+    runners.push(runner)
+    runner.start()
+    // Overflow has raced the claim: later events evicted down to the cap
+    // while the first event was held in flight.
+    await until(() => firstEvent !== undefined && declined >= 2, 15_000)
+    release(false)
+    await gate
+    await until(() => runner.pending >= 1, 15_000)
+    // The claimed event must have survived eviction: it comes back
+    // drainable by identity, not replaced by a later stand-in.
+    const drained = runner.drain()
+    expect(firstEvent).toBeDefined()
+    expect(drained).toContain(firstEvent!)
+    expect(runner.status()[0]!.queued).toBe(0)
+  }, 30_000)
+
   it('a full queue still pushes every newly enqueued event to onEvent (overflow drops the oldest, not the new one)', async () => {
     const pushed: FeedEvent[] = []
     const runner = new FeedRunner(

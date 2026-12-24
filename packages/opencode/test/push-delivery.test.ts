@@ -203,6 +203,31 @@ describe('createPushDelivery', () => {
     }
   }, 30_000)
 
+  it('a refused orphan re-push returns to the orphan ledger for the next target', async () => {
+    const handle = makeCtx({ projectDir: tmp, rejectPromptsFor: (sessionID) => sessionID === 'b' })
+    const delivery = createPushDelivery(handle.ctx)
+    deliveries.push(delivery)
+    delivery.watch()
+    await delivery.bindFromTool('a')
+    await until(() => handle.prompts.length > 0)
+    handle.prompts.length = 0
+
+    // The target vanishes with a pending queue event; the re-push to the
+    // next target is refused ('b' rejects prompts), so the event must go
+    // back on the orphan ledger instead of vanishing.
+    handle.pushServerEvent({ type: 'session.archived', data: { sessionID: 'a' } })
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    await delivery.bindFromTool('b')
+    await until(() => handle.sawLog('orphan re-delivery refused'))
+
+    // 'b' vanishes too; the next target finally receives the orphan.
+    handle.pushServerEvent({ type: 'session.archived', data: { sessionID: 'b' } })
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    await delivery.bindFromTool('c')
+    await until(() => handle.prompts.some((p) => p.sessionID === 'c'))
+    expect(handle.prompts.at(-1)!.text).toContain('later')
+  }, 30_000)
+
   it('never binds a child or out-of-reach session as the delivery target', async () => {
     const handle = makeCtx({ projectDir: tmp, candidates: { child: false, outsider: false } })
     const delivery = createPushDelivery(handle.ctx)

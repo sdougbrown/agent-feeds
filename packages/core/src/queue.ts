@@ -20,15 +20,32 @@ export class BoundedQueue<T> {
     return this.items.length
   }
 
-  push(value: T): PushOutcome {
+  push(value: T, keep?: (existing: T) => boolean): PushOutcome {
     if (this.cap === 0) return { enqueued: false, droppedOldest: false }
     let droppedOldest = false
     while (this.items.length >= this.cap) {
-      this.items.shift()
+      const index = this.oldestEvictableIndex(keep)
+      if (index === -1) {
+        // Every queued item is held back (an async push claim owns it):
+        // exceed the cap rather than steal an event the claim will
+        // consume or return — eviction must respect the same ownership
+        // drains do.
+        break
+      }
+      this.items.splice(index, 1)
       droppedOldest = true
     }
     this.items.push(value)
     return { enqueued: true, droppedOldest }
+  }
+
+  /** Index of the oldest item the `keep` predicate does not hold back, or
+   * -1 when every item is held. */
+  private oldestEvictableIndex(keep?: (item: T) => boolean): number {
+    for (let i = 0; i < this.items.length; i++) {
+      if (!keep || !keep(this.items[i]!)) return i
+    }
+    return -1
   }
 
   drainAll(): T[] {

@@ -329,7 +329,9 @@ export class FeedRunner {
   }
 
   private enqueue(instance: FeedInstance, event: FeedEvent): boolean {
-    const outcome = instance.queue.push(event)
+    // Eviction, like draining, must respect in-flight claim ownership: an
+    // overflow drop takes the oldest event no claim holds.
+    const outcome = instance.queue.push(event, (existing) => instance.inFlight.has(existing))
     if (outcome.droppedOldest) {
       // The dropped item is the oldest queued one; the new event still
       // entered the queue and must still reach push consumers.

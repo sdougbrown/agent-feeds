@@ -286,12 +286,27 @@ export function createPushDelivery(ctx: any) {
 
   /** The next bound target takes over the pending queue-mode events of a
    * target that vanished before consuming them. Live targets' entries stay
-   * in their own inboxes — re-pushing those would double-deliver. */
-  function requeueOrphans(newTarget: string): void {
+   * in their own inboxes — re-pushing those would double-deliver. A refused
+   * re-push (target vanished mid-requeue, transient inbox failure) goes
+   * back on the orphan ledger through the traced cap path, so the next
+   * bound target takes it over instead of the claimed event vanishing. */
+  async function requeueOrphans(newTarget: string): Promise<void> {
     if (orphanedEvents.length === 0) return
     const orphans = orphanedEvents.splice(0, orphanedEvents.length)
-    for (const event of orphans) void pushEvent(event)
-    log('info', 're-delivered orphaned events to new target', { count: orphans.length, target: newTarget })
+    const refused: FeedEvent[] = []
+    for (const event of orphans) {
+      if (await pushEvent(event)) continue
+      refused.push(event)
+    }
+    for (const event of refused) admitCapped(orphanedEvents, event, 'orphanedEvents')
+    if (refused.length > 0) {
+      log('warn', 'orphan re-delivery refused for some events; held for the next target', {
+        count: refused.length,
+        target: newTarget,
+      })
+    } else {
+      log('info', 're-delivered orphaned events to new target', { count: orphans.length, target: newTarget })
+    }
   }
 
   /** Bind a validated delivery target and hand any orphaned queue-mode
@@ -301,7 +316,7 @@ export function createPushDelivery(ctx: any) {
     if (targetSessionID === sessionID) return
     targetSessionID = sessionID
     log('info', 'delivery target bound', { sessionID, via })
-    requeueOrphans(sessionID)
+    await requeueOrphans(sessionID)
   }
 
   return {
