@@ -684,6 +684,12 @@ export class FeedRunner {
           () => {
             instance.inFlight.delete(event)
             this.log('debug', 'async push claim rejected; event stays queued', { feed: instance.id })
+            // Same silence hazard as a declined claim: the event is
+            // drainable again, but a waiting wake poll gets no signal
+            // until an unrelated event arrives.
+            if (instance.entry.onIdle === 'wake' && this.drainableSize(instance) > 0) {
+              this.wakes.emit('wake')
+            }
           },
         )
       }

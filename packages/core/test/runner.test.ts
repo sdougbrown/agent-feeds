@@ -362,6 +362,46 @@ setTimeout(() => process.stdout.write(JSON.stringify({ text: 'second' }) + "\\n"
     }
   }, 30_000)
 
+  it('a rejected async claim also wakes a waiting long-poll consumer on a wake feed', async () => {
+    let seen = false
+    let rejectClaim: ((error: Error) => void) | undefined
+    const gate = new Promise<boolean>((_, reject) => {
+      rejectClaim = reject
+    })
+    void gate.catch(() => {}) // the runner's own handler is the consumer
+    const runner = new FeedRunner([entry({ name: 'reject-wake' })], {
+      onEvent: () => {
+        seen = true
+        return gate
+      },
+    })
+    runners.push(runner)
+    runner.start()
+    await until(() => seen && runner.pending === 0, 15_000)
+
+    // Same pin as the declined-claim test, one branch over: the rejection
+    // must wake the waiting poll, or the event sits silent until an
+    // unrelated event arrives.
+    const acquirer = new AbortController()
+    let rejectTimer: ReturnType<typeof setTimeout> | undefined
+    try {
+      const batchPromise = runner.takeWake(acquirer.signal)
+      rejectClaim!(new Error('push refused'))
+      const batch = await Promise.race([
+        batchPromise,
+        new Promise<null>((_, reject) => {
+          rejectTimer = setTimeout(() => reject(new Error('rejected claim did not wake the waiting long poll')), 5_000)
+        }),
+      ])
+      expect(batch).not.toBeNull()
+      expect(batch!.events).toHaveLength(1)
+      expect(batch!.events[0]!.text).toBe('hello')
+    } finally {
+      clearTimeout(rejectTimer)
+      acquirer.abort()
+    }
+  }, 30_000)
+
   it('an async onEvent that declines leaves the event queued for poll delivery', async () => {
     let release: (claimed: boolean) => void = () => {}
     let seen = false

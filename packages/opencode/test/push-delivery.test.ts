@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, it } from 'bun:test'
+import { afterAll, afterEach, describe, expect, it } from 'bun:test'
 import { mkdtempSync, promises as fsp } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -30,6 +30,15 @@ afterAll(async () => {
   await fsp.rm(tmp, { recursive: true, force: true })
 })
 
+// Failure-safe console capture: every makeCtx registers its restore here and
+// afterEach drains them, so a throwing test cannot leak its console.error
+// stub into later tests in the same process (swallowing the very diagnostics
+// a failure needs).
+const consoleRestores: Array<() => void> = []
+afterEach(() => {
+  for (const restore of consoleRestores.splice(0)) restore()
+})
+
 async function until(predicate: () => boolean, timeoutMs = 15_000): Promise<void> {
   const deadline = Date.now() + timeoutMs
   while (!predicate()) {
@@ -56,6 +65,9 @@ function makeCtx(options: {
   const prompts: PromptCall[] = []
   const logs: string[] = []
   const originalError = console.error
+  consoleRestores.push(() => {
+    console.error = originalError
+  })
   console.error = (line: unknown) => {
     logs.push(String(line))
   }
@@ -96,15 +108,8 @@ function makeCtx(options: {
       },
     },
   }
-  const restore = () => {
-    console.error = originalError
-  }
   const sawLog = (needle: string) => logs.some((line) => line.includes(needle))
-  return { ctx, prompts, pushServerEvent, restore, sawLog, logs }
-}
-
-function stopCapturing(ctxHandle: ReturnType<typeof makeCtx>): void {
-  ctxHandle.restore()
+  return { ctx, prompts, pushServerEvent, sawLog, logs }
 }
 
 describe('createPushDelivery', () => {
@@ -124,7 +129,6 @@ describe('createPushDelivery', () => {
     await until(() => handle.prompts.some((p) => p.delivery === 'queue'))
     expect(handle.prompts.every((p) => p.sessionID === 's1')).toBe(true)
     expect(handle.prompts.every((p) => p.text.startsWith('<feed '))).toBe(true)
-    stopCapturing(handle)
   }, 30_000)
 
   it('a refused prompt leaves the event drainable; a resolved prompt claims it', async () => {
@@ -140,7 +144,6 @@ describe('createPushDelivery', () => {
     await until(() => runner.pending === 2)
     const drained = runner.drain()
     expect(drained.map((event) => event.text).sort()).toEqual(['later', 'now'])
-    stopCapturing(refused)
 
     const claimed = makeCtx({ projectDir: tmp })
     const delivery2 = createPushDelivery(claimed.ctx)
@@ -156,7 +159,6 @@ describe('createPushDelivery', () => {
     await new Promise<void>((resolve) => setImmediate(resolve))
     expect(runner2.pending).toBe(0)
     expect(runner2.drain()).toEqual([])
-    stopCapturing(claimed)
   }, 30_000)
 
   it('a vanished target hands its pending queue events to the next bound target, via stream or tool bind', async () => {
@@ -198,7 +200,6 @@ describe('createPushDelivery', () => {
       }
       await until(() => handle.prompts.some((p) => p.sessionID === 'b'))
       expect(handle.prompts.at(-1)!.text).toContain('later')
-      stopCapturing(handle)
     }
   }, 30_000)
 
@@ -228,6 +229,5 @@ describe('createPushDelivery', () => {
     await until(() => handle.sawLog('delivery target bound'))
     expect(delivery.runner()).not.toBeNull()
     expect(handle.prompts.every((p) => p.sessionID === 'real')).toBe(true)
-    stopCapturing(handle)
   }, 30_000)
 })
