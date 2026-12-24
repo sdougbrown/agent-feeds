@@ -38,6 +38,17 @@ export class BoundedQueue<T> {
     return this.items.pop()
   }
 
+  /**
+   * Remove a specific item by identity. An async push consumer resolves its
+   * claim after later items have queued, so removal cannot assume recency.
+   */
+  remove(value: T): boolean {
+    const index = this.items.indexOf(value)
+    if (index === -1) return false
+    this.items.splice(index, 1)
+    return true
+  }
+
   clear(): void {
     this.items = []
   }

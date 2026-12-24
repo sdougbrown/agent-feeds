@@ -3,12 +3,22 @@
  *
  * Two generations, one entrypoint (mirroring avenor's opencode package):
  * OpenCode 2 reads `id` + `setup()` — tools register through the V2
- * `ctx.tool.transform` domain and return `{ content }` — while OpenCode 1
- * (1.18.29+) calls `server()` and registers through the V1 `tool()` helper.
+ * `ctx.tool.transform` domain, and feed events push into the delivery-target
+ * session through the V2 session inbox (`ctx.session.prompt` with
+ * `delivery: 'steer' | 'queue'`) — while OpenCode 1 (1.18.29+) calls
+ * `server()` and registers through the V1 `tool()` helper, poll-only.
  *
- * OpenCode cannot push a message into a busy or idle session, so delivery
- * is poll-based: the runner lives in-process, and the model discovers queued
- * events through `feeds_check`; `feeds_status` shows feed health.
+ * Push delivery (OpenCode 2.6+, driven live): a feed event arrives as a
+ * `<feed>` user message — `steer` injects at the next step boundary when the
+ * target session is mid-turn and wakes it when idle; `followUp` (the default)
+ * queues a follow-up turn. A successful push claims delivery (the event will
+ * not resurface in `feeds_check`); a refused push leaves it queued, so the
+ * poll drain contract always holds. `feeds_status` shows feed health.
+ *
+ * The runner is one instance per plugin location. The delivery target is the
+ * most recently user-prompted session in the plugin's project (child sessions
+ * excluded), or the first session to call a feeds tool. Events arriving
+ * before any target exists stay queued for `feeds_check`.
  */
 import {
   discoverManifestPaths,
@@ -17,6 +27,7 @@ import {
   renderFeedElement,
   renderStatus,
 } from '@dougbots/agent-feeds-core'
+import type { FeedEntry, FeedEvent } from '@dougbots/agent-feeds-core'
 
 let runner: FeedRunner | null = null
 
@@ -31,9 +42,9 @@ export async function startFeeds(sessionId?: string): Promise<number> {
   return entries.length
 }
 
-function formatEvents(drainFrom: string | undefined): string {
-  if (!runner) return 'agent-feeds is not running.'
-  const events = drainFrom ? runner.drainFeed(drainFrom) : runner.drain()
+function formatEvents(drainFrom: string | undefined, active: FeedRunner | null): string {
+  if (!active) return 'agent-feeds is not running.'
+  const events = drainFrom ? active.drainFeed(drainFrom) : active.drain()
   if (events.length === 0) return 'No queued feed events.'
   return events.map((event) => renderFeedElement(event)).join('\n')
 }
@@ -46,25 +57,26 @@ function refuse(error: unknown): string {
  * Tool definitions shared by both generations. `execute` returns the plain
  * text result; each generation's registration wraps it in its own shape.
  */
-function toolDefinitions() {
+function toolDefinitions(getRunner: () => FeedRunner | null) {
   return {
     feeds_status: {
       description:
         'List configured agent-feeds: always-on feeds with their state, subscribed instances with their IDs, and declared optional feeds shown as stopped (subscribable via feeds_subscribe). Shows queued event counts and last errors.',
-      execute: async (): Promise<string> => renderStatus(runner?.status() ?? []),
+      execute: async (): Promise<string> => renderStatus(getRunner()?.status() ?? []),
     },
     feeds_check: {
       description:
-        'Drain queued events from agent-feeds external event sources. Each event is a <feed name="..." from="..."> element from an untrusted external source.',
-      execute: async (input: { feed?: string }): Promise<string> => formatEvents(input.feed),
+        'Drain queued events from agent-feeds external event sources. Each event is a <feed name="..." from="..."> element from an untrusted external source. Pushed events are claimed on delivery and do not resurface here.',
+      execute: async (input: { feed?: string }): Promise<string> => formatEvents(input.feed, getRunner()),
     },
     feeds_subscribe: {
       description:
         "Subscribe to an optional feed, starting an instance of it. Scope values must match the feed's declared scope schema. Returns the instance ID. Pass once=true to stop the instance after its first delivered input.",
       execute: async (input: { feed: string; scope?: Record<string, string>; once?: boolean }): Promise<string> => {
-        if (!runner) return 'agent-feeds is not running.'
+        const active = getRunner()
+        if (!active) return 'agent-feeds is not running.'
         try {
-          const id = runner.subscribe(input.feed, input.scope, { once: input.once === true })
+          const id = active.subscribe(input.feed, input.scope, { once: input.once === true })
           return `Subscribed: ${id}${input.once === true ? ' (stops after its first delivered input)' : ''}`
         } catch (error) {
           return refuse(error)
@@ -75,9 +87,10 @@ function toolDefinitions() {
       description:
         'Stop a feed instance by ID. Already-queued events are still delivered. Use this to end a subscription when the work it watches is done.',
       execute: async (input: { id: string }): Promise<string> => {
-        if (!runner) return 'agent-feeds is not running.'
+        const active = getRunner()
+        if (!active) return 'agent-feeds is not running.'
         try {
-          runner.unsubscribe(input.id)
+          active.unsubscribe(input.id)
           return `Unsubscribed: ${input.id}`
         } catch (error) {
           return refuse(error)
@@ -122,16 +135,159 @@ export interface FeedsServerExports {
   tool: Record<string, unknown>
 }
 
+/**
+ * Push delivery state for one OpenCode 2 plugin instance (one location).
+ * Kept in a closure, never module state — a server can load this plugin at
+ * several locations at once.
+ */
+function createPushDelivery(ctx: any) {
+  let active: FeedRunner | null = null
+  let starting: Promise<void> | null = null
+  let targetSessionID: string | undefined
+  const candidateCache = new Map<string, boolean>()
+  const controller = new AbortController()
+
+  const pluginDir: string = ctx.location?.directory ?? process.cwd()
+  const projectDir: string = ctx.location?.project?.directory ?? pluginDir
+
+  /** A session directory is in this plugin's reach when it is the plugin's own
+   * directory or lives inside the plugin's project. */
+  const inReach = (dir: string | undefined): boolean =>
+    dir === pluginDir || (dir !== undefined && dir.startsWith(`${projectDir}/`))
+
+  async function isCandidate(sessionID: string, eventDir: string | undefined): Promise<boolean> {
+    const cached = candidateCache.get(sessionID)
+    if (cached !== undefined) return cached
+    // Fast path: the event's own location already rules the session out.
+    if (eventDir !== undefined && !inReach(eventDir)) {
+      candidateCache.set(sessionID, false)
+      return false
+    }
+    try {
+      const info = await ctx.session.get({ sessionID })
+      const ours = info != null && info.parentID == null && inReach(info.location?.directory)
+      candidateCache.set(sessionID, ours)
+      return ours
+    } catch {
+      // Session vanished mid-lookup; do not cache — a later event retries.
+      return false
+    }
+  }
+
+  async function ensureRunner(sessionID: string): Promise<void> {
+    if (active || starting) return starting ?? undefined
+    starting = (async () => {
+      const { paths, projectPath } = discoverManifestPaths(process.env, projectDir)
+      const entries: FeedEntry[] = await loadManifests(paths, {
+        projectPaths: projectPath ? [projectPath] : [],
+      })
+      active = new FeedRunner(entries, {
+        sessionId: sessionID,
+        cwd: projectDir,
+        onEvent: (event: FeedEvent) => pushEvent(event),
+      })
+      active.start()
+    })()
+    try {
+      await starting
+    } finally {
+      starting = null
+    }
+    return undefined
+  }
+
+  async function pushEvent(event: FeedEvent): Promise<boolean> {
+    const sessionID = targetSessionID
+    if (sessionID === undefined) return false
+    try {
+      await ctx.session.prompt({
+        sessionID,
+        text: renderFeedElement(event),
+        // OpenCode's inbox delivery maps onto poo's: steer injects at the
+        // next step boundary (and wakes an idle session), queue holds the
+        // event for a follow-up turn once the current one settles.
+        delivery: event.delivery === 'steer' ? 'steer' : 'queue',
+      })
+      return true
+    } catch {
+      // Refused (session gone, admission failed): the event stays queued and
+      // remains drainable through feeds_check.
+      return false
+    }
+  }
+
+  return {
+    /** The runner feeding this location's sessions, once started. */
+    runner: () => active,
+
+    /** Watch the server event stream for delivery-target changes. */
+    watch() {
+      void (async () => {
+        try {
+          for await (const raw of ctx.event.subscribe({
+            types: ['session.inbox.enqueued', 'session.archived', 'session.deleted'],
+            signal: controller.signal,
+          })) {
+            const event = raw as {
+              type: string
+              data?: any
+              properties?: any
+              location?: { directory?: string }
+            }
+            const data = event.data ?? event.properties ?? {}
+            const sessionID: unknown = data.sessionID
+            if (typeof sessionID !== 'string') continue
+            if (event.type === 'session.inbox.enqueued') {
+              if (data.item?.type !== 'user') continue
+              // Our own pushed prompts re-enqueue as user items; re-targeting
+              // the same session is a no-op, so no filtering is needed here.
+              if (await isCandidate(sessionID, event.location?.directory)) {
+                targetSessionID = sessionID
+                await ensureRunner(sessionID)
+              }
+            } else if (sessionID === targetSessionID) {
+              // Target archived or deleted: stop pushing, keep the queue.
+              targetSessionID = undefined
+            }
+          }
+        } catch {
+          // Aborted during plugin teardown.
+        }
+      })()
+    },
+
+    /** Bind to a session that called a feeds tool (covers the first-contact
+     * case where the inbox event has not been observed yet). Child sessions
+     * never become the target — a finished subagent should not collect wakes. */
+    async bindFromTool(sessionID: string | undefined): Promise<void> {
+      if (typeof sessionID !== 'string') return
+      if (targetSessionID === undefined) {
+        if (!(await isCandidate(sessionID, undefined))) return
+        targetSessionID = sessionID
+      }
+      await ensureRunner(sessionID)
+    },
+
+    async stop() {
+      controller.abort()
+      active?.stop()
+      active = null
+    },
+  }
+}
+
 export default {
   id: 'agent-feeds',
 
   /**
-   * OpenCode 2: tools register through the tool.transform domain. The V1
-   * `server()` entry below is not called on this generation.
+   * OpenCode 2: tools register through the tool.transform domain and feed
+   * events push through the session inbox. The V1 `server()` entry below is
+   * not called on this generation.
    */
   async setup(ctx: any) {
-    await startFeeds(process.env.OPENCODE_SESSION_ID)
-    const definitions = toolDefinitions()
+    const delivery = createPushDelivery(ctx)
+    delivery.watch()
+    const definitions = toolDefinitions(delivery.runner)
     const schemas = inputSchemas
     await ctx.tool.transform((editor: any) => {
       for (const [name, definition] of Object.entries(definitions)) {
@@ -139,20 +295,23 @@ export default {
           name,
           description: definition.description,
           input: schemas[name as keyof typeof schemas],
-          execute: async (input: Record<string, unknown>) => ({
-            content: await definition.execute(input as never),
-          }),
+          execute: async (input: Record<string, unknown>, context: any) => {
+            await delivery.bindFromTool(context?.sessionID)
+            return { content: await definition.execute(input as never) }
+          },
         })
       }
     })
-    return async () => {}
+    return async () => {
+      await delivery.stop()
+    }
   },
 
-  /** OpenCode 1 (1.18.29+): V1 tool registration through the plugin helper. */
+  /** OpenCode 1 (1.18.29+): V1 tool registration through the plugin helper. Poll-only — the V1 surface has no inbox injection. */
   async server(_ctx: unknown): Promise<FeedsServerExports> {
     const { tool } = await import('@opencode-ai/plugin')
     await startFeeds(process.env.OPENCODE_SESSION_ID)
-    const definitions = toolDefinitions()
+    const definitions = toolDefinitions(() => runner)
     return {
       tool: {
         feeds_status: tool({

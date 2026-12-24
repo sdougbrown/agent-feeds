@@ -8,7 +8,7 @@ How agent-feeds reaches the model in each harness, and what each adapter still o
 | Codex | `marketplace/plugins/agent-feeds` | `@dougbots/agent-feeds-mcp` process | MCP tools and opt-in live push | **Driven live** on Codex 0.177.4, idle and busy |
 | Antigravity | `marketplace/plugins/agent-feeds` (`.antigravity-plugin/` + sidecar) | `@dougbots/agent-feeds-mcp` process | MCP tools + sidecar push | **Driven live** (agy 1.5.28, gemini-4-hydrogen): plugin validates/installs, registration hook fires, and the sidecar's full chain (registry → liveness → drain → `send-message`) proven with the real env; context injection awaits a harness-launched sidecar (see known limits) |
 | pi | `packages/pi` | In-process (extension) | Push via `sendUserMessage` + poll tool | **Driven live** (pi -p -e, glm-flash): 16 events drained verbatim; push delivery still unverified |
-| OpenCode | `packages/opencode` | In-process (plugin) | Poll only (`chat.message` cannot inject) | **Driven live** (opencode run --standalone, glm-flash): 16 events drained verbatim through the V2 tool registration |
+| OpenCode | `packages/opencode` | In-process (plugin) | Push (steer/queue via session inbox) + poll | **Driven live** (opencode 2.6.6, glm-5.3): steer injects mid-turn, followUp queues follow-up turns, idle sessions wake, pushed events claim delivery |
 | dsh | — | — | — | Not built. A `SubagentProvider`-style bundle is the likely shape once the other adapters settle |
 
 ## The common contract
@@ -67,4 +67,10 @@ The extension embeds `FeedRunner` in-process — no MCP server or control server
 
 ## OpenCode
 
-The plugin embeds the runner and exposes the two tools; OpenCode has no mid-run injection, so delivery is poll-only. The dual entrypoint (`id`/`setup` for OpenCode 2, `server()` for 1.18.29+) follows avenor's opencode package so one package loads on both generations.
+The plugin embeds the runner and exposes the tools. On OpenCode 2 (2.6+) feed events also **push** through the session inbox: `ctx.session.prompt` with `delivery: "steer"` injects the rendered `<feed>` element at the next step boundary when the target session is mid-turn and wakes it when idle; `followUp` (the manifest default) maps to `delivery: "queue"`, which holds the event for a follow-up turn once the current one settles. A successful push claims delivery (the event will not resurface in `feeds_check`); a refused push leaves it queued, so the poll drain contract always holds. `ctx.session.synthetic` lands a message in history without starting a turn — reserved for future `on_idle: "hold"`-style delivery.
+
+Driven live (opencode 2.6.6, glm-5.3, both `opencode serve` + API and `opencode run --standalone`): three steer-tagged events injected mid-turn while a `sleep 8` tool call ran and were reported verbatim without `feeds_check`; six followUp-tagged events enqueued during a busy turn each started their own follow-up turn (idle wake) with zero client action; every push claimed its event and the queue stayed empty on subsequent drains.
+
+The runner is one instance per plugin location. The delivery target is the most recently user-prompted session in the plugin's project (child sessions excluded, tracked via `session.inbox.enqueued`/`session.archived`/`session.deleted` events), or the first session to call a feeds tool. Events arriving before any target exists stay queued for `feeds_check`. Known race: a `feeds_check` drain that lands while a push is in flight can see the same event — the async claim removes it by identity afterwards.
+
+The dual entrypoint (`id`/`setup` for OpenCode 2, `server()` for 1.18.29+) follows avenor's opencode package so one package loads on both generations; the V1 surface stays poll-only.

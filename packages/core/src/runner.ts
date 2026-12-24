@@ -25,6 +25,10 @@ export const MAX_SUBSCRIBED_INSTANCES = 32
 
 const defaultLogger: RunnerLogger = () => {}
 
+function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
+  return typeof (value as { then?: unknown } | undefined | null)?.then === 'function'
+}
+
 export interface FeedRunnerOptions {
   /** Session's native ID, bound into `session:id` env references. */
   sessionId?: string
@@ -38,10 +42,15 @@ export interface FeedRunnerOptions {
    * A question filter with no decider also fails open, warning once.
    */
   decider?: QuestionDecider
-  /** Push hook for adapters that deliver immediately (pi, opencode). Returning
-   * `true` claims delivery — the event is consumed and removed from the poll
-   * queue (poo's once-delivered semantics); returning void leaves it queued. */
-  onEvent?: (event: FeedEvent) => boolean | void
+  /**
+   * Push hook for adapters that deliver immediately (pi, opencode). Returning
+   * `true` — or a promise resolving to `true` — claims delivery: the event is
+   * consumed and removed from the poll queue (poo's once-delivered semantics).
+   * Returning `void`/`false`, a promise resolving otherwise, or a rejected
+   * promise leaves the event queued for poll delivery. Async claims resolve by
+   * identity, so later events queued while the claim is in flight are safe.
+   */
+  onEvent?: (event: FeedEvent) => boolean | void | Promise<boolean | void>
   /** Maximum concurrently active subscribed instances. Defaults to {@link MAX_SUBSCRIBED_INSTANCES}. */
   maxSubscribed?: number
   logger?: RunnerLogger
@@ -619,13 +628,27 @@ export class FeedRunner {
       })
       if (!delivered) continue
       queued += 1
-      // Push-capable adapters claim delivery by returning true: the event is
-      // consumed (poo's once-delivered semantics) and won't resurface in
-      // feeds_check. Returning void leaves it queued for poll delivery.
-      const handled = this.options.onEvent?.(instance.queue.peekLast()!)
+      // Push-capable adapters claim delivery synchronously or asynchronously:
+      // returning true (or a promise of it) consumes the event (poo's
+      // once-delivered semantics) and it won't resurface in feeds_check.
+      // Async claims remove by identity once resolved — later pushes may have
+      // queued behind the claimed event while the adapter was in flight.
+      const event = instance.queue.peekLast()!
+      const handled = this.options.onEvent?.(event)
       if (handled === true) {
         instance.queue.removeLast()
         instance.deliveredCount += 1
+      } else if (isPromiseLike(handled)) {
+        void Promise.resolve(handled).then(
+          (claimed) => {
+            if (claimed === true && instance.queue.remove(event)) {
+              instance.deliveredCount += 1
+            }
+          },
+          () => {
+            this.log('debug', 'async push claim rejected; event stays queued', { feed: instance.id })
+          },
+        )
       }
     }
     if (instance.entry.onIdle === 'wake' && instance.queue.size > 0) this.wakes.emit('wake')

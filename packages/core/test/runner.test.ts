@@ -197,6 +197,49 @@ describe('FeedRunner', () => {
     expect(pushed).toHaveLength(1)
   }, 30_000)
 
+  it('an async onEvent claim consumes the event once resolved (identity-based, later pushes are safe)', async () => {
+    let release: (claimed: boolean) => void = () => {}
+    const gate = new Promise<boolean>((resolve) => {
+      release = resolve
+    })
+    const runner = new FeedRunner([entry({ name: 'async-claim' })], { onEvent: () => gate })
+    runners.push(runner)
+    runner.start()
+    await until(() => runner.pending > 0, 15_000)
+    // The event is still queued while the claim is in flight.
+    expect(runner.pending).toBe(1)
+    release(true)
+    await until(() => runner.pending === 0, 15_000)
+    expect(runner.drain()).toEqual([])
+  }, 30_000)
+
+  it('an async onEvent that declines leaves the event queued for poll delivery', async () => {
+    let release: (claimed: boolean) => void = () => {}
+    const gate = new Promise<boolean>((resolve) => {
+      release = resolve
+    })
+    const runner = new FeedRunner([entry({ name: 'async-decline' })], { onEvent: () => gate })
+    runners.push(runner)
+    runner.start()
+    await until(() => runner.pending > 0, 15_000)
+    release(false)
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(runner.pending).toBe(1)
+    expect(runner.drain()[0]!.text).toBe('hello')
+  }, 30_000)
+
+  it('a rejected async onEvent claim leaves the event queued', async () => {
+    const runner = new FeedRunner([entry({ name: 'async-reject' })], {
+      onEvent: () => Promise.reject(new Error('push refused')),
+    })
+    runners.push(runner)
+    runner.start()
+    await until(() => runner.pending > 0, 15_000)
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(runner.pending).toBe(1)
+    expect(runner.drain()[0]!.text).toBe('hello')
+  }, 30_000)
+
   it('applies a command filter, fanning out and dropping', async () => {
     const fanout = path.join(tmp, 'fanout.mjs')
     await fsp.writeFile(
