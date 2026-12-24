@@ -362,14 +362,20 @@ export class FeedRunner {
 
   get pending(): number {
     let total = 0
-    for (const instance of this.instances.values()) total += instance.queue.size
+    for (const instance of this.instances.values()) total += this.drainableSize(instance)
     return total
+  }
+
+  /** Queue size excluding events an async push claim still owns: only these
+   * are drainable, wake-eligible, or visible through `pending`. */
+  private drainableSize(instance: FeedInstance): number {
+    return instance.queue.sizeExcept((event) => instance.inFlight.has(event))
   }
 
   /** Only a wake feed can start a turn. Held inputs join that turn. */
   async takeWake(signal: AbortSignal) {
     const ready = () => Array.from(this.instances.values()).some(
-      instance => instance.entry.onIdle === 'wake' && instance.queue.size > 0,
+      instance => instance.entry.onIdle === 'wake' && this.drainableSize(instance) > 0,
     )
     if (!ready()) {
       await once(this.wakes, 'wake', { signal }).catch(error => {
@@ -658,6 +664,12 @@ export class FeedRunner {
             if (claimed === true && instance.queue.remove(event)) {
               instance.deliveredCount += 1
             }
+            // A declined claim returned a drainable event the enqueue-time
+            // wake check already counted as claimed: wake long-poll consumers
+            // now, or the event sits silent until the next poll interval.
+            if (claimed !== true && instance.entry.onIdle === 'wake' && this.drainableSize(instance) > 0) {
+              this.wakes.emit('wake')
+            }
           },
           () => {
             instance.inFlight.delete(event)
@@ -666,7 +678,7 @@ export class FeedRunner {
         )
       }
     }
-    if (instance.entry.onIdle === 'wake' && instance.queue.size > 0) this.wakes.emit('wake')
+    if (instance.entry.onIdle === 'wake' && this.drainableSize(instance) > 0) this.wakes.emit('wake')
     if (instance.once && queued > 0) {
       // The end condition has been met: the instance stops itself, but the
       // input that met it is still queued and will be delivered.

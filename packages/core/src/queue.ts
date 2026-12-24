@@ -50,6 +50,14 @@ export class BoundedQueue<T> {
     return out
   }
 
+  sizeExcept(keep: (item: T) => boolean): number {
+    let count = 0
+    for (const item of this.items) {
+      if (!keep(item)) count += 1
+    }
+    return count
+  }
+
   peekLast(): T | undefined {
     return this.items.at(-1)
   }

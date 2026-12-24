@@ -151,9 +151,12 @@ function createPushDelivery(ctx: any) {
   // events to the inbox out of queue order.
   let pushChain: Promise<unknown> = Promise.resolve()
   // Queue-mode pushes admitted but not yet consumed, per target. A user turn
-  // on the target retires them; a target that disappears hands them to the
-  // next bound one.
+  // on the target retires them; only a target that vanished (archived or
+  // deleted) hands them to the next bound one — a plain re-target leaves the
+  // live target's entries in its own inbox, where its follow-up turn
+  // consumes them.
   const pendingByTarget = new Map<string, FeedEvent[]>()
+  const orphanedEvents: FeedEvent[] = []
   const ORPHAN_PENDING_CAP = 32
   const candidateCache = new Map<string, boolean>()
   const controller = new AbortController()
@@ -265,20 +268,14 @@ function createPushDelivery(ctx: any) {
     return true
   }
 
-  /** A new target takes over the still-pending queue-mode events of every
-   * target that vanished before consuming them. */
+  /** The next bound target takes over the pending queue-mode events of a
+   * target that vanished before consuming them. Live targets' entries stay
+   * in their own inboxes — re-pushing those would double-deliver. */
   function requeueOrphans(newTarget: string): void {
-    const orphans: FeedEvent[] = []
-    for (const [sessionID, events] of pendingByTarget) {
-      if (sessionID !== newTarget) {
-        orphans.push(...events)
-        pendingByTarget.delete(sessionID)
-      }
-    }
+    if (orphanedEvents.length === 0) return
+    const orphans = orphanedEvents.splice(0, orphanedEvents.length)
     for (const event of orphans) void pushEvent(event)
-    if (orphans.length > 0) {
-      log('info', 're-delivered pending events to new target', { count: orphans.length })
-    }
+    log('info', 're-delivered orphaned events to new target', { count: orphans.length, target: newTarget })
   }
 
   return {
@@ -324,7 +321,13 @@ function createPushDelivery(ctx: any) {
                   await ensureRunner(sessionID)
                 }
               } else if (sessionID === targetSessionID) {
-                // Target archived or deleted: stop pushing, keep the queue.
+                // Target archived or deleted: stop pushing, keep the queue,
+                // and hold its unconsumed queue-mode events for the next
+                // bound target.
+                const pending = pendingByTarget.get(sessionID) ?? []
+                orphanedEvents.push(...pending)
+                while (orphanedEvents.length > ORPHAN_PENDING_CAP) orphanedEvents.shift()
+                pendingByTarget.delete(sessionID)
                 targetSessionID = undefined
               }
             } catch (error) {
@@ -358,6 +361,7 @@ function createPushDelivery(ctx: any) {
       disposed = true
       controller.abort()
       pendingByTarget.clear()
+      orphanedEvents.length = 0
       active?.stop()
       active = null
     },

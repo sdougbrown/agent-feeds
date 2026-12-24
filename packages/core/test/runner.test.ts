@@ -215,7 +215,9 @@ setTimeout(() => process.stdout.write(JSON.stringify({ text: 'second' }) + "\\n"
     })
     runners.push(runner)
     runner.start()
-    await until(() => runner.pending >= 2, 15_000)
+    // The first event's claim is in flight (not counted as pending); the
+    // second declined and is drainable.
+    await until(() => runner.pending === 1, 15_000)
     release(true)
     await until(() => runner.pending === 1, 15_000)
     const remaining = runner.drain()
@@ -231,7 +233,8 @@ setTimeout(() => process.stdout.write(JSON.stringify({ text: 'second' }) + "\\n"
     const runner = new FeedRunner([entry({ name: 'async-stop' })], { onEvent: () => gate })
     runners.push(runner)
     runner.start()
-    await until(() => runner.pending > 0, 15_000)
+    // Let the child emit; the claim owns the event (pending stays 0).
+    await new Promise((resolve) => setTimeout(resolve, 300))
     // Teardown clears the queue while the claim is in flight.
     runner.stop()
     release(true)
@@ -264,12 +267,16 @@ setTimeout(() => process.stdout.write(JSON.stringify({ text: 'second' }) + "\\n"
     const runner = new FeedRunner([entry({ name: 'inflight-drain' })], { onEvent: () => gate })
     runners.push(runner)
     runner.start()
-    await until(() => runner.pending > 0, 15_000)
+    // Let the child emit; the claim then owns the event. In-flight claims
+    // are neither drainable nor counted by pending.
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(runner.pending).toBe(0)
     // The claim owns the event; a poll drain in the window returns nothing.
     expect(runner.drain()).toEqual([])
     release(false)
     await gate
     // Declined: the event returns to the drainable queue.
+    await until(() => runner.pending === 1, 15_000)
     const drained = runner.drain()
     expect(drained).toHaveLength(1)
     expect(drained[0]!.text).toBe('hello')
@@ -283,12 +290,41 @@ setTimeout(() => process.stdout.write(JSON.stringify({ text: 'second' }) + "\\n"
     const runner = new FeedRunner([entry({ name: 'inflight-claim' })], { onEvent: () => gate })
     runners.push(runner)
     runner.start()
-    await until(() => runner.pending > 0, 15_000)
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(runner.pending).toBe(0)
     expect(runner.drain()).toEqual([])
     release(true)
     await gate
     await until(() => runner.pending === 0, 15_000)
     expect(runner.drain()).toEqual([])
+  }, 30_000)
+
+  it('takeWake stays dormant while an async claim owns the only event, and wakes when the claim declines', async () => {
+    let release: (claimed: boolean) => void = () => {}
+    const gate = new Promise<boolean>((resolve) => {
+      release = resolve
+    })
+    const runner = new FeedRunner([entry({ name: 'inflight-wake' })], { onEvent: () => gate })
+    runners.push(runner)
+    runner.start()
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(runner.pending).toBe(0)
+
+    // Not drainable-ready: the long poll must return null on abort, not an
+    // empty batch.
+    const dormant = new AbortController()
+    setTimeout(() => dormant.abort(), 200)
+    const none = await runner.takeWake(dormant.signal)
+    expect(none).toBeNull()
+
+    release(false)
+    await gate
+    await until(() => runner.pending === 1, 15_000)
+    const acquirer = new AbortController()
+    const batch = await runner.takeWake(acquirer.signal)
+    expect(batch).not.toBeNull()
+    expect(batch!.events).toHaveLength(1)
+    expect(batch!.events[0]!.text).toBe('hello')
   }, 30_000)
 
   it('an async onEvent that declines leaves the event queued for poll delivery', async () => {
@@ -299,7 +335,8 @@ setTimeout(() => process.stdout.write(JSON.stringify({ text: 'second' }) + "\\n"
     const runner = new FeedRunner([entry({ name: 'async-decline' })], { onEvent: () => gate })
     runners.push(runner)
     runner.start()
-    await until(() => runner.pending > 0, 15_000)
+    // Let the child emit; the claim owns the event (pending stays 0).
+    await new Promise((resolve) => setTimeout(resolve, 300))
     release(false)
     // The runner attached its claim handler before this await, so the
     // bookkeeping has run by the time the gate resolves here.
