@@ -116,21 +116,44 @@ timeout 240 env CODEX_HOME=~/.cache/agent-feeds-test/codex-home \
 
 For plugin delivery, use the [Codex live drive](features/idle-wake.md#codex-live-push) in an interactive session.
 
-**OpenCode** (in-process adapter, V2 tool registration):
+**OpenCode** (in-process adapter, V2 tool registration + push delivery):
 
 ```sh
 cat > /tmp/opencode/feeds-verify/opencode.json <<'EOF'
 {"$schema": "https://opencode.ai/config.json",
- "plugin": ["/home/douglasbrown/Code/agent-feeds/packages/opencode"]}
+ "plugins": ["/home/douglasbrown/Code/agent-feeds/packages/opencode"]}
 EOF
 timeout 300 env AGENT_FEEDS_PATH=/tmp/opencode/feeds-verify/feeds.json \
-  AGENT_FEEDS_DEFAULTS=false AGENT_FEEDS_SESSION_ID=verify \
+  AGENT_FEEDS_DEFAULTS=false \
   opencode run --standalone "Call feeds_status, then feeds_check. Report each row and event text verbatim."
 ```
 
 Run this from inside the scratch dir — **config discovery follows the launch
 directory, not `-w`** — and plugin entries are **package directories**, not file
-paths (a file path warns "must be a directory" and silently skips).
+paths (a file path warns "must be a directory" and silently skips). The config
+key is `plugins` (plural) on current OpenCode 2.
+
+Push delivery needs a session that stays alive, so drive it against a served
+server instead of `run` (which exits after the turn):
+
+```sh
+cd /tmp/opencode/feeds-verify
+env AGENT_FEEDS_PATH=$PWD/feeds.json AGENT_FEEDS_DEFAULTS=false \
+  opencode serve --port 4201 > server.log 2>&1 &      # background
+PW=$(grep -o 'server password .*' server.log | awk '{print $3}')
+curl -s -u "opencode:$PW" -X POST localhost:4201/api/session -H 'Content-Type: application/json' -d '{}'   # note the id
+curl -s -u "opencode:$PW" -X POST localhost:4201/api/session/<id>/prompt \
+  -H 'Content-Type: application/json' -d '{"text":"Run a bash command sleep 8, then WITHOUT calling feeds_check report any <feed> elements that appeared during this turn, verbatim."}'
+curl -s -u "opencode:$PW" localhost:4201/api/session/<id>/message    # newest-first transcript
+```
+
+The served API uses **basic auth** (`opencode:<server password>`, printed in
+`server.log`). A steer-tagged manifest feed must inject its elements mid-turn
+(single turn, model quotes them verbatim); a followUp/default feed enqueues
+during the busy turn and each event starts its own follow-up turn once the
+session goes idle — unprompted assistant turns in the transcript are the idle
+wake proof. Post-push `feeds_check` must return "No queued feed events" —
+pushes claim delivery. Kill the server when done.
 
 **Pi** (in-process adapter):
 

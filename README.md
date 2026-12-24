@@ -65,7 +65,7 @@ docs/                architecture, manifests reference, adapters
 | Codex | live push (opt-in), poll | [Queue events in the open thread](docs/adapters.md#codex) |
 | Antigravity | push + poll | feed-poller sidecar + MCP tools |
 | pi | push + poll | in-process extension (`sendUserMessage`) |
-| OpenCode | poll | in-process plugin tools |
+| OpenCode | push + poll | in-process plugin (session inbox) |
 | dsh | not built | revisit once the others settle |
 
 Details in `docs/adapters.md`; manifest schema in `docs/manifests.md`.

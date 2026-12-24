@@ -16,6 +16,19 @@ Keep the stream transcript, including session IDs. The module must load: a hooks
 - `marketplace/plugins/agent-feeds/hooks/register.js`: session and main-turn hooks.
 - `packages/mcp/src/index.ts`: wake configuration and session binding.
 - `packages/core/src/control.ts` and `runner.ts`: long poll, reservation and receipt.
+- `packages/opencode/src/index.ts`: `createPushDelivery` — `ctx.session.prompt` wakes the idle delivery-target session (no opt-in; the runner is in-process).
+
+## OpenCode live push
+
+Driven live on opencode 2.6.6 (see the skill's OpenCode drive recipe — `opencode serve` + HTTP API, basic auth `opencode:<server password>`):
+
+1. Build the packages; serve from the scratch dir with the plugin package configured under `plugins` and `AGENT_FEEDS_PATH` exported.
+2. Create a session through the API and prompt it once so it becomes the delivery target (any user prompt binds it).
+3. Let the turn finish. With a ticking feed, the transcript then shows **unprompted assistant turns**, each quoting one `<feed>` element — idle wake with no client action.
+4. Mid-turn: prompt a `sleep 8` bash call. With a `delivery: "steer"` feed, events inject at the next step boundary and the model quotes them in the same turn.
+5. A post-push `feeds_check` returns "No queued feed events" — pushes claim delivery; the poll floor only holds what push refuses.
+
+Unlike Claude/Codex, no wake config is needed: the runner lives in the plugin and already holds a server client.
 
 ## Codex live push
 

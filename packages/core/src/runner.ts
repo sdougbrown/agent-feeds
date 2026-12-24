@@ -25,9 +25,18 @@ export const MAX_SUBSCRIBED_INSTANCES = 32
 
 const defaultLogger: RunnerLogger = () => {}
 
+function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
+  return typeof (value as { then?: unknown } | undefined | null)?.then === 'function'
+}
+
 export interface FeedRunnerOptions {
-  /** Session's native ID, bound into `session:id` env references. */
-  sessionId?: string
+  /**
+   * Session's native ID, bound into `session:id` env references. A getter is
+   * re-read on every spawn (the pattern `wake.ts` uses for resume), so an
+   * adapter whose delivery target can re-bind later — without restarting the
+   * runner — stays current for feed children spawned after the re-bind.
+   */
+  sessionId?: string | (() => string | undefined)
   /** Working directory for feed and filter commands. */
   cwd?: string
   /** Scrubbed host environment `env:` references resolve against. */
@@ -38,10 +47,15 @@ export interface FeedRunnerOptions {
    * A question filter with no decider also fails open, warning once.
    */
   decider?: QuestionDecider
-  /** Push hook for adapters that deliver immediately (pi, opencode). Returning
-   * `true` claims delivery — the event is consumed and removed from the poll
-   * queue (poo's once-delivered semantics); returning void leaves it queued. */
-  onEvent?: (event: FeedEvent) => boolean | void
+  /**
+   * Push hook for adapters that deliver immediately (pi, opencode). Returning
+   * `true` — or a promise resolving to `true` — claims delivery: the event is
+   * consumed and removed from the poll queue (poo's once-delivered semantics).
+   * Returning `void`/`false`, a promise resolving otherwise, or a rejected
+   * promise leaves the event queued for poll delivery. Async claims resolve by
+   * identity, so later events queued while the claim is in flight are safe.
+   */
+  onEvent?: (event: FeedEvent) => boolean | void | Promise<boolean | void>
   /** Maximum concurrently active subscribed instances. Defaults to {@link MAX_SUBSCRIBED_INSTANCES}. */
   maxSubscribed?: number
   logger?: RunnerLogger
@@ -69,6 +83,9 @@ interface FeedInstance {
   restartTimer: NodeJS.Timeout | null
   stopped: boolean
   queue: BoundedQueue<FeedEvent>
+  /** Push claims awaiting an async adapter decision, keyed by event. Drains
+   * hold these back until the claim resolves. */
+  inFlight: Set<FeedEvent>
   warnedNoDecider: boolean
   /** Warn-once flags and drop counter for the queue-overflow episode. */
   warnedOverflow: boolean
@@ -151,6 +168,7 @@ export class FeedRunner {
       restartTimer: null,
       stopped: true,
       queue: new BoundedQueue(entry.maxPending),
+      inFlight: new Set(),
       warnedNoDecider: false,
       warnedOverflow: false,
       droppedCount: 0,
@@ -260,7 +278,11 @@ export class FeedRunner {
       state: instance.state,
       lastError: instance.lastError,
       pid: instance.child?.pid,
-      queued: instance.queue.size,
+      // Drainable size, not raw queue size: events an async push claim holds
+      // in flight are neither drainable nor counted by `pending`, and a
+      // feeds_check on them reports "no queued events". Status, pending, and
+      // drain eligibility must describe the same set of events.
+      queued: this.drainableSize(instance),
       restarts: instance.restarts,
     }))
     // Declared-but-unsubscribed optional feeds show as stopped so the model
@@ -307,20 +329,30 @@ export class FeedRunner {
   }
 
   private enqueue(instance: FeedInstance, event: FeedEvent): boolean {
-    if (instance.queue.push(event)) return true
-    instance.droppedCount += 1
-    if (!instance.warnedOverflow) {
-      instance.warnedOverflow = true
-      this.log('warn', 'queue overflow; dropping oldest inputs until drained', {
-        feed: instance.id,
-      })
+    // Eviction, like draining, must respect in-flight claim ownership: an
+    // overflow drop takes the oldest event no claim holds.
+    const outcome = instance.queue.push(event, (existing) => instance.inFlight.has(existing))
+    if (outcome.droppedOldest) {
+      // The dropped item is the oldest queued one; the new event still
+      // entered the queue and must still reach push consumers.
+      instance.droppedCount += 1
+      if (!instance.warnedOverflow) {
+        instance.warnedOverflow = true
+        this.log('warn', 'queue overflow; dropping oldest inputs until drained', {
+          feed: instance.id,
+        })
+      }
     }
-    return false
+    return outcome.enqueued
   }
 
   private prepend(instance: FeedInstance, events: FeedEvent[]): void {
     if (!events.length) return
-    const newer = instance.queue.drainAll()
+    // Held events stay in place: pulling them out with a bare drainAll() and
+    // re-enqueueing them after the restored batch would (a) evict restored
+    // events the model already saw once the cap fills with claims, and
+    // (b) reorder the claims behind later arrivals.
+    const newer = instance.queue.drainAllExcept((event) => instance.inFlight.has(event))
     for (const event of events) this.enqueue(instance, event)
     for (const event of newer) this.enqueue(instance, event)
   }
@@ -330,7 +362,9 @@ export class FeedRunner {
    * resets and the drop count reports what the episode discarded.
    */
   private drainInstance(instance: FeedInstance): FeedEvent[] {
-    const events = instance.queue.drainAll()
+    // Push claims still in flight are held back: they are not delivered by
+    // this drain, and the pending claim still owns them.
+    const events = instance.queue.drainAllExcept((event) => instance.inFlight.has(event))
     if (instance.warnedOverflow) {
       this.log('info', `queue overflow episode ended; ${instance.droppedCount} input(s) dropped unread`, {
         feed: instance.id,
@@ -343,14 +377,20 @@ export class FeedRunner {
 
   get pending(): number {
     let total = 0
-    for (const instance of this.instances.values()) total += instance.queue.size
+    for (const instance of this.instances.values()) total += this.drainableSize(instance)
     return total
+  }
+
+  /** Queue size excluding events an async push claim still owns: only these
+   * are drainable, wake-eligible, or visible through `pending`. */
+  private drainableSize(instance: FeedInstance): number {
+    return instance.queue.sizeExcept((event) => instance.inFlight.has(event))
   }
 
   /** Only a wake feed can start a turn. Held inputs join that turn. */
   async takeWake(signal: AbortSignal) {
     const ready = () => Array.from(this.instances.values()).some(
-      instance => instance.entry.onIdle === 'wake' && instance.queue.size > 0,
+      instance => instance.entry.onIdle === 'wake' && this.drainableSize(instance) > 0,
     )
     if (!ready()) {
       await once(this.wakes, 'wake', { signal }).catch(error => {
@@ -428,10 +468,11 @@ export class FeedRunner {
   }
 
   private resolveEnvFor(instance: FeedInstance): Record<string, string> {
+    const sessionId = typeof this.options.sessionId === 'function' ? this.options.sessionId() : this.options.sessionId
     return {
       ...benignEnv(this.hostEnv),
       ...resolveEnv(instance.entry.name, instance.entry.env, {
-        sessionId: this.options.sessionId,
+        sessionId,
         hostEnv: this.hostEnv,
         scope: instance.scope,
       }),
@@ -619,16 +660,47 @@ export class FeedRunner {
       })
       if (!delivered) continue
       queued += 1
-      // Push-capable adapters claim delivery by returning true: the event is
-      // consumed (poo's once-delivered semantics) and won't resurface in
-      // feeds_check. Returning void leaves it queued for poll delivery.
-      const handled = this.options.onEvent?.(instance.queue.peekLast()!)
+      // Push-capable adapters claim delivery synchronously or asynchronously:
+      // returning true (or a promise of it) consumes the event (poo's
+      // once-delivered semantics) and it won't resurface in feeds_check.
+      // Async claims remove by identity once resolved — later pushes may have
+      // queued behind the claimed event while the adapter was in flight.
+      const event = instance.queue.peekLast()!
+      const handled = this.options.onEvent?.(event)
       if (handled === true) {
         instance.queue.removeLast()
         instance.deliveredCount += 1
+      } else if (isPromiseLike(handled)) {
+        // Reserve the event while the adapter decides: drains hold it back,
+        // so a feeds_check landing mid-claim cannot double-deliver it.
+        instance.inFlight.add(event)
+        void Promise.resolve(handled).then(
+          (claimed) => {
+            instance.inFlight.delete(event)
+            if (claimed === true && instance.queue.remove(event)) {
+              instance.deliveredCount += 1
+            }
+            // A declined claim returned a drainable event the enqueue-time
+            // wake check already counted as claimed: wake long-poll consumers
+            // now, or the event sits silent until the next poll interval.
+            if (claimed !== true && instance.entry.onIdle === 'wake' && this.drainableSize(instance) > 0) {
+              this.wakes.emit('wake')
+            }
+          },
+          () => {
+            instance.inFlight.delete(event)
+            this.log('debug', 'async push claim rejected; event stays queued', { feed: instance.id })
+            // Same silence hazard as a declined claim: the event is
+            // drainable again, but a waiting wake poll gets no signal
+            // until an unrelated event arrives.
+            if (instance.entry.onIdle === 'wake' && this.drainableSize(instance) > 0) {
+              this.wakes.emit('wake')
+            }
+          },
+        )
       }
     }
-    if (instance.entry.onIdle === 'wake' && instance.queue.size > 0) this.wakes.emit('wake')
+    if (instance.entry.onIdle === 'wake' && this.drainableSize(instance) > 0) this.wakes.emit('wake')
     if (instance.once && queued > 0) {
       // The end condition has been met: the instance stops itself, but the
       // input that met it is still queued and will be delivered.

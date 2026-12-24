@@ -197,6 +197,329 @@ describe('FeedRunner', () => {
     expect(pushed).toHaveLength(1)
   }, 30_000)
 
+  it('an async onEvent claim consumes the event once resolved (identity-based, later pushes are safe)', async () => {
+    const twoShot = path.join(tmp, 'twoshot.mjs')
+    await fsp.writeFile(
+      twoShot,
+      `process.stdout.write(JSON.stringify({ text: 'first' }) + "\\n")
+setTimeout(() => process.stdout.write(JSON.stringify({ text: 'second' }) + "\\n"), 400)`,
+    )
+    let release: (claimed: boolean) => void = () => {}
+    const gate = new Promise<boolean>((resolve) => {
+      release = resolve
+    })
+    const runner = new FeedRunner([entry({ name: 'async-identity', command: ['node', twoShot] })], {
+      // The first event's claim stays in flight while the second queues; the
+      // second declines and must remain drainable.
+      onEvent: (event) => (event.text === 'first' ? gate : Promise.resolve(false)),
+    })
+    runners.push(runner)
+    runner.start()
+    // The first event's claim is in flight (not counted as pending); the
+    // second declined and is drainable.
+    await until(() => runner.pending === 1, 15_000)
+    release(true)
+    await until(() => runner.pending === 1, 15_000)
+    const remaining = runner.drain()
+    expect(remaining).toHaveLength(1)
+    expect(remaining[0]!.text).toBe('second')
+  }, 30_000)
+
+  it('an async onEvent claim resolving after runner stop is a safe no-op', async () => {
+    let release: (claimed: boolean) => void = () => {}
+    let seen = false
+    const gate = new Promise<boolean>((resolve) => {
+      release = resolve
+    })
+    const runner = new FeedRunner([entry({ name: 'async-stop' })], {
+      onEvent: (event) => {
+        seen = true
+        return gate
+      },
+    })
+    runners.push(runner)
+    runner.start()
+    // Wait for the real precondition: the claim has the event (seen set,
+    // pending back to 0), not a guessed child-startup delay.
+    await until(() => seen && runner.pending === 0, 15_000)
+    // Teardown clears the queue while the claim is in flight.
+    runner.stop()
+    release(true)
+    await gate
+    expect(runner.pending).toBe(0)
+    expect(runner.drain()).toEqual([])
+  }, 30_000)
+
+  it('overflow eviction skips the event an async claim holds in flight', async () => {
+    let firstEvent: FeedEvent | undefined
+    let declined = 0
+    let release: (claimed: boolean) => void = () => {}
+    const gate = new Promise<boolean>((resolve) => {
+      release = resolve
+    })
+    const runner = new FeedRunner(
+      [entry({ name: 'inflight-overflow', command: ['node', emitter, 'first', 'tick', '60'], maxPending: 2 })],
+      {
+        onEvent: (event) => {
+          if (firstEvent === undefined) {
+            firstEvent = event
+            return gate
+          }
+          declined += 1
+          return false // later events stay queued, forcing overflow
+        },
+      },
+    )
+    runners.push(runner)
+    runner.start()
+    // Overflow has raced the claim: later events evicted down to the cap
+    // while the first event was held in flight.
+    await until(() => firstEvent !== undefined && declined >= 2, 15_000)
+    release(false)
+    await gate
+    await until(() => runner.pending >= 1, 15_000)
+    // The claimed event must have survived eviction: it comes back
+    // drainable by identity, not replaced by a later stand-in.
+    const drained = runner.drain()
+    expect(firstEvent).toBeDefined()
+    expect(drained).toContain(firstEvent!)
+    expect(runner.status()[0]!.queued).toBe(0)
+  }, 30_000)
+
+  it('restoring a rejected batch does not evict restored events behind in-flight claims', async () => {
+    let held = 0
+    let declined = 0
+    const releases: Array<(claimed: boolean) => void> = []
+    const gates = [0, 1].map(
+      () => new Promise<boolean>((resolve) => releases.push(resolve)),
+    )
+    const runner = new FeedRunner(
+      [entry({ name: 'restore-overflow', command: ['node', emitter, 'tick', 'clock', '60'], maxPending: 2 })],
+      {
+        onEvent: () => {
+          if (held < 2) {
+            held += 1
+            return gates[held - 1]
+          }
+          declined += 1
+          return false
+        },
+      },
+    )
+    runners.push(runner)
+    runner.start()
+    // Two claims hold the cap full; a third event queued behind them is the
+    // only drainable one.
+    await until(() => held === 2 && declined >= 1, 15_000)
+
+    // The model rejects the batch (control /settle accepted:false, settle
+    // timer, or shutdown): restore re-queues it behind the held claims.
+    const batch = runner.takeBatch()
+    expect(batch.events).toHaveLength(1)
+    batch.restore()
+    await new Promise((resolve) => setImmediate(resolve))
+
+    // The restored event must still be drainable — a bare drainAll() in
+    // prepend would pull the held claims out, re-enqueue them, and evict
+    // the restored event at the cap.
+    await until(() => runner.pending === 1, 15_000)
+    const drained = runner.drain()
+    expect(drained).toHaveLength(1)
+    for (const release of releases) release(false)
+  }, 30_000)
+
+  it('a full queue still pushes every newly enqueued event to onEvent (overflow drops the oldest, not the new one)', async () => {
+    const pushed: FeedEvent[] = []
+    const runner = new FeedRunner(
+      [entry({ name: 'overflow-push', command: ['node', emitter, 'tick', 'clock', '150'], maxPending: 2 })],
+      { onEvent: (event) => { pushed.push(event) } },
+    )
+    runners.push(runner)
+    runner.start()
+    // At least three events: the cap drops the oldest, but every enqueued
+    // event must still reach the push consumer — a push-only flow cannot
+    // stall on a full queue.
+    await until(() => pushed.length >= 3, 15_000)
+    expect(pushed.length).toBeGreaterThanOrEqual(3)
+    runner.stop()
+  }, 30_000)
+
+  it('a drain landing while an async claim is in flight does not double-deliver the event', async () => {
+    let release: (claimed: boolean) => void = () => {}
+    let seen = false
+    const gate = new Promise<boolean>((resolve) => {
+      release = resolve
+    })
+    const runner = new FeedRunner([entry({ name: 'inflight-drain' })], {
+      onEvent: (event) => {
+        seen = true
+        return gate
+      },
+    })
+    runners.push(runner)
+    runner.start()
+    // The claim then owns the event (seen set, pending back to 0).
+    await until(() => seen && runner.pending === 0, 15_000)
+    expect(runner.pending).toBe(0)
+    // The claim owns the event; a poll drain in the window returns nothing.
+    expect(runner.drain()).toEqual([])
+    release(false)
+    await gate
+    // Declined: the event returns to the drainable queue.
+    await until(() => runner.pending === 1, 15_000)
+    const drained = runner.drain()
+    expect(drained).toHaveLength(1)
+    expect(drained[0]!.text).toBe('hello')
+  }, 30_000)
+
+  it('a claimed-in-flight event never resurfaces in a drain after the claim resolves true', async () => {
+    let release: (claimed: boolean) => void = () => {}
+    let seen = false
+    const gate = new Promise<boolean>((resolve) => {
+      release = resolve
+    })
+    const runner = new FeedRunner([entry({ name: 'inflight-claim' })], {
+      onEvent: (event) => {
+        seen = true
+        return gate
+      },
+    })
+    runners.push(runner)
+    runner.start()
+    await until(() => seen && runner.pending === 0, 15_000)
+    expect(runner.pending).toBe(0)
+    expect(runner.drain()).toEqual([])
+    release(true)
+    await gate
+    await until(() => runner.pending === 0, 15_000)
+    expect(runner.drain()).toEqual([])
+  }, 30_000)
+
+  it('takeWake stays dormant while an async claim owns the only event, and a waiting long poll wakes on the decline', async () => {
+    let release: (claimed: boolean) => void = () => {}
+    let seen = false
+    const gate = new Promise<boolean>((resolve) => {
+      release = resolve
+    })
+    const runner = new FeedRunner([entry({ name: 'inflight-wake' })], {
+      onEvent: (event) => {
+        seen = true
+        return gate
+      },
+    })
+    runners.push(runner)
+    runner.start()
+    await until(() => seen && runner.pending === 0, 15_000)
+
+    // Start the long poll while the claim owns the only event: takeWake's
+    // first ready() check is synchronous and false, so by the time the
+    // promise exists the poll is already waiting on 'wake'. If the decline's
+    // re-emit is missing or mis-gated, this poll never resolves and the race
+    // below fails instead of the suite passing vacuously.
+    const acquirer = new AbortController()
+    let declineTimer: ReturnType<typeof setTimeout> | undefined
+    try {
+      const batchPromise = runner.takeWake(acquirer.signal)
+      // Decline while the poll waits: the listener is attached synchronously
+      // (ready() is false and checked before the await), so the re-emit has a
+      // consumer. Without the re-emit the race times out and names the cause.
+      release(false)
+      await gate
+      const batch = await Promise.race([
+        batchPromise,
+        new Promise<null>((_, reject) => {
+          declineTimer = setTimeout(() => reject(new Error('declined claim did not wake the waiting long poll')), 5_000)
+        }),
+      ])
+      expect(batch).not.toBeNull()
+      expect(batch!.events).toHaveLength(1)
+      expect(batch!.events[0]!.text).toBe('hello')
+    } finally {
+      clearTimeout(declineTimer)
+      acquirer.abort()
+    }
+  }, 30_000)
+
+  it('a rejected async claim also wakes a waiting long-poll consumer on a wake feed', async () => {
+    let seen = false
+    let rejectClaim: ((error: Error) => void) | undefined
+    const gate = new Promise<boolean>((_, reject) => {
+      rejectClaim = reject
+    })
+    void gate.catch(() => {}) // the runner's own handler is the consumer
+    const runner = new FeedRunner([entry({ name: 'reject-wake' })], {
+      onEvent: () => {
+        seen = true
+        return gate
+      },
+    })
+    runners.push(runner)
+    runner.start()
+    await until(() => seen && runner.pending === 0, 15_000)
+
+    // Same pin as the declined-claim test, one branch over: the rejection
+    // must wake the waiting poll, or the event sits silent until an
+    // unrelated event arrives.
+    const acquirer = new AbortController()
+    let rejectTimer: ReturnType<typeof setTimeout> | undefined
+    try {
+      const batchPromise = runner.takeWake(acquirer.signal)
+      rejectClaim!(new Error('push refused'))
+      const batch = await Promise.race([
+        batchPromise,
+        new Promise<null>((_, reject) => {
+          rejectTimer = setTimeout(() => reject(new Error('rejected claim did not wake the waiting long poll')), 5_000)
+        }),
+      ])
+      expect(batch).not.toBeNull()
+      expect(batch!.events).toHaveLength(1)
+      expect(batch!.events[0]!.text).toBe('hello')
+    } finally {
+      clearTimeout(rejectTimer)
+      acquirer.abort()
+    }
+  }, 30_000)
+
+  it('an async onEvent that declines leaves the event queued for poll delivery', async () => {
+    let release: (claimed: boolean) => void = () => {}
+    let seen = false
+    const gate = new Promise<boolean>((resolve) => {
+      release = resolve
+    })
+    const runner = new FeedRunner([entry({ name: 'async-decline' })], {
+      onEvent: (event) => {
+        seen = true
+        return gate
+      },
+    })
+    runners.push(runner)
+    runner.start()
+    // Wait for the real precondition: the claim owns the event.
+    await until(() => seen && runner.pending === 0, 15_000)
+    release(false)
+    // The runner attached its claim handler before this await, so the
+    // bookkeeping has run by the time the gate resolves here; the until()
+    // then absorbs any remaining macrotask before the queue reflects it.
+    await gate
+    await until(() => runner.pending === 1, 15_000)
+    expect(runner.drain()[0]!.text).toBe('hello')
+  }, 30_000)
+
+  it('a rejected async onEvent claim leaves the event queued', async () => {
+    let claim: Promise<boolean> | undefined
+    const runner = new FeedRunner([entry({ name: 'async-reject' })], {
+      onEvent: () => (claim = Promise.reject(new Error('push refused'))),
+    })
+    runners.push(runner)
+    runner.start()
+    await until(() => runner.pending > 0, 15_000)
+    // The runner's rejection handler was attached first; awaiting the same
+    // claim here means that handler has already settled the no-op.
+    await claim!.catch(() => {})
+    expect(runner.pending).toBe(1)
+    expect(runner.drain()[0]!.text).toBe('hello')
+  }, 30_000)
+
   it('applies a command filter, fanning out and dropping', async () => {
     const fanout = path.join(tmp, 'fanout.mjs')
     await fsp.writeFile(
