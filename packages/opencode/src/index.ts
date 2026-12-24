@@ -140,9 +140,10 @@ export interface FeedsServerExports {
 /**
  * Push delivery state for one OpenCode 2 plugin instance (one location).
  * Kept in a closure, never module state — a server can load this plugin at
- * several locations at once.
+ * several locations at once. Exported for tests and advanced embedders; the
+ * plugin default export wires it through `setup()`.
  */
-function createPushDelivery(ctx: any) {
+export function createPushDelivery(ctx: any) {
   let active: FeedRunner | null = null
   let starting: Promise<void> | null = null
   let targetSessionID: string | undefined
@@ -158,6 +159,22 @@ function createPushDelivery(ctx: any) {
   const pendingByTarget = new Map<string, FeedEvent[]>()
   const orphanedEvents: FeedEvent[] = []
   const ORPHAN_PENDING_CAP = 32
+  // Both ledgers below hold events pushEvent already claimed (it returned
+  // true, so the runner consumed them) — a cap shift here is user-visible
+  // data loss, so it is traced the way the runner traces its own overflow.
+  let droppedClaimedCount = 0
+  const admitCapped = (list: FeedEvent[], event: FeedEvent, ledger: string): void => {
+    list.push(event)
+    while (list.length > ORPHAN_PENDING_CAP) {
+      list.shift()
+      droppedClaimedCount += 1
+      log('warn', 'claimed-event ledger cap exceeded; dropping oldest', {
+        ledger,
+        feed: event.feed,
+        droppedTotal: droppedClaimedCount,
+      })
+    }
+  }
   const candidateCache = new Map<string, boolean>()
   const controller = new AbortController()
 
@@ -210,11 +227,11 @@ function createPushDelivery(ctx: any) {
         projectPaths: projectPath ? [projectPath] : [],
       })
       if (disposed) return // teardown raced this start; do not resurrect.
-      // Bind session:id from the validated delivery target only. A session
-      // that merely called a feeds tool never rebinds it, and before the
-      // first bind the reference stays empty rather than naming a bystander.
+      // session:id resolves through a getter re-read on every spawn, so a
+      // later re-bind of the delivery target applies to children spawned
+      // after it — the runner itself is constructed once.
       active = new FeedRunner(entries, {
-        sessionId: targetSessionID,
+        sessionId: () => targetSessionID,
         cwd: projectDir,
         onEvent: (event: FeedEvent) => pushEvent(event),
         logger: (level, message, meta) => {
@@ -261,8 +278,7 @@ function createPushDelivery(ctx: any) {
       // the target is archived or deleted. Keep the event until the target
       // starts its next turn; a disappearing target hands it forward.
       const pending = pendingByTarget.get(sessionID) ?? []
-      pending.push(event)
-      while (pending.length > ORPHAN_PENDING_CAP) pending.shift()
+      admitCapped(pending, event, 'pendingByTarget')
       pendingByTarget.set(sessionID, pending)
     }
     return true
@@ -276,6 +292,16 @@ function createPushDelivery(ctx: any) {
     const orphans = orphanedEvents.splice(0, orphanedEvents.length)
     for (const event of orphans) void pushEvent(event)
     log('info', 're-delivered orphaned events to new target', { count: orphans.length, target: newTarget })
+  }
+
+  /** Bind a validated delivery target and hand any orphaned queue-mode
+   * events to it. Shared by the event-stream path and the tool-bind fallback
+   * so the orphan handoff cannot be skipped on either bind path. */
+  async function bindTarget(sessionID: string, via: 'stream' | 'tool'): Promise<void> {
+    if (targetSessionID === sessionID) return
+    targetSessionID = sessionID
+    log('info', 'delivery target bound', { sessionID, via })
+    requeueOrphans(sessionID)
   }
 
   return {
@@ -313,11 +339,7 @@ function createPushDelivery(ctx: any) {
                 // have been consumed, so the target's pending entries retire.
                 pendingByTarget.delete(sessionID)
                 if (await isCandidate(sessionID, event.location?.directory)) {
-                  if (targetSessionID !== sessionID) {
-                    targetSessionID = sessionID
-                    log('info', 'delivery target bound', { sessionID })
-                    requeueOrphans(sessionID)
-                  }
+                  await bindTarget(sessionID, 'stream')
                   await ensureRunner(sessionID)
                 }
               } else if (sessionID === targetSessionID) {
@@ -325,8 +347,7 @@ function createPushDelivery(ctx: any) {
                 // and hold its unconsumed queue-mode events for the next
                 // bound target.
                 const pending = pendingByTarget.get(sessionID) ?? []
-                orphanedEvents.push(...pending)
-                while (orphanedEvents.length > ORPHAN_PENDING_CAP) orphanedEvents.shift()
+                for (const event of pending) admitCapped(orphanedEvents, event, 'orphanedEvents')
                 pendingByTarget.delete(sessionID)
                 targetSessionID = undefined
               }
@@ -344,15 +365,16 @@ function createPushDelivery(ctx: any) {
 
     /** Bind to a session that called a feeds tool. Only a validated target
      * ever starts the runner: a child session or an out-of-project session
-     * must not construct it unbound, or `session:id` would never bind
-     * (feed children spawn once, at construction). Once a target exists,
-     * every session's tool call reaches the shared runner. */
+     * must not construct it unbound, or `session:id` would resolve empty
+     * until a real target binds. Once a target exists, every session's tool
+     * call reaches the shared runner. */
     async bindFromTool(sessionID: string | undefined): Promise<void> {
       if (typeof sessionID !== 'string') return
       if (targetSessionID === undefined) {
         if (!(await isCandidate(sessionID, undefined))) return
-        targetSessionID = sessionID
-        log('info', 'delivery target bound', { sessionID, via: 'tool' })
+        // The shared bind path: a tool-bound first target also receives any
+        // orphans a vanished target left behind.
+        await bindTarget(sessionID, 'tool')
       }
       await ensureRunner(sessionID)
     },

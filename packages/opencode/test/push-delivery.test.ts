@@ -1,0 +1,233 @@
+import { afterAll, describe, expect, it } from 'bun:test'
+import { mkdtempSync, promises as fsp } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
+import { createPushDelivery } from '../src/index.js'
+
+const tmp = mkdtempSync(path.join(os.tmpdir(), 'agent-feeds-opencode-'))
+const emitter = path.join(tmp, 'emit.mjs')
+await fsp.writeFile(emitter, 'process.stdout.write(JSON.stringify({ text: process.argv[2], from: "tester" }) + "\\n")\n')
+const manifestPath = path.join(tmp, 'feeds.json')
+await fsp.writeFile(
+  manifestPath,
+  JSON.stringify({
+    version: 1,
+    feeds: {
+      hello: { description: 'queue-mode feed', command: ['node', emitter, 'later'] },
+      urgent: { description: 'steer-mode feed', command: ['node', emitter, 'now'], delivery: 'steer' },
+    },
+  }),
+)
+// Keep discovery off the developer's own config dir; the tmp manifest is the
+// only source these tests read.
+process.env.AGENT_FEEDS_PATH = manifestPath
+process.env.AGENT_FEEDS_DEFAULTS = 'false'
+
+const deliveries: Array<{ stop(): Promise<void> }> = []
+afterAll(async () => {
+  for (const delivery of deliveries) await delivery.stop()
+  await fsp.rm(tmp, { recursive: true, force: true })
+})
+
+async function until(predicate: () => boolean, timeoutMs = 15_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (!predicate()) {
+    if (Date.now() > deadline) throw new Error('condition not met in time')
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+}
+
+interface PromptCall {
+  sessionID: string
+  text: string
+  delivery?: string
+}
+
+/** A stub OpenCode ctx: sessions under projectDir are candidates (opt-out per
+ * session), prompts are recorded and resolve/reject per config, and tests
+ * push raw server events into the subscription. Logs are captured so tests
+ * can wait on the adapter's own bind/requeue bookkeeping instead of sleeping. */
+function makeCtx(options: {
+  projectDir: string
+  candidates?: Record<string, boolean>
+  rejectPromptsFor?: (sessionID: string) => boolean
+}) {
+  const prompts: PromptCall[] = []
+  const logs: string[] = []
+  const originalError = console.error
+  console.error = (line: unknown) => {
+    logs.push(String(line))
+  }
+  const pending: any[] = []
+  let wake: (() => void) | undefined
+  const pushServerEvent = (event: any): void => {
+    pending.push(event)
+    wake?.()
+    wake = undefined
+  }
+  const ctx = {
+    location: { directory: options.projectDir, project: { directory: options.projectDir } },
+    session: {
+      async get({ sessionID }: { sessionID: string }) {
+        const candidate = options.candidates?.[sessionID] ?? true
+        return candidate
+          ? { parentID: null, location: { directory: options.projectDir } }
+          : { parentID: 'parent-1', location: { directory: options.projectDir } }
+      },
+      async prompt(args: PromptCall) {
+        prompts.push(args)
+        if (options.rejectPromptsFor?.(args.sessionID)) throw new Error('session gone')
+      },
+    },
+    event: {
+      subscribe({ signal }: { signal: AbortSignal }) {
+        return (async function* () {
+          while (!signal.aborted) {
+            if (pending.length > 0) {
+              yield pending.shift()
+              continue
+            }
+            await new Promise<void>((resolve) => {
+              wake = resolve
+            })
+          }
+        })()
+      },
+    },
+  }
+  const restore = () => {
+    console.error = originalError
+  }
+  const sawLog = (needle: string) => logs.some((line) => line.includes(needle))
+  return { ctx, prompts, pushServerEvent, restore, sawLog, logs }
+}
+
+function stopCapturing(ctxHandle: ReturnType<typeof makeCtx>): void {
+  ctxHandle.restore()
+}
+
+describe('createPushDelivery', () => {
+  it('maps steer-mode events to steer delivery and default events to queue', async () => {
+    const handle = makeCtx({ projectDir: tmp })
+    const delivery = createPushDelivery(handle.ctx)
+    deliveries.push(delivery)
+    delivery.watch()
+    await delivery.bindFromTool('s1')
+    const runner = delivery.runner()
+    expect(runner).not.toBeNull()
+
+    // Both manifest feeds start with the runner and emit one record each:
+    // the steer feed must reach the inbox as steer, the default feed as
+    // queue, both addressed to the bound target.
+    await until(() => handle.prompts.some((p) => p.delivery === 'steer'))
+    await until(() => handle.prompts.some((p) => p.delivery === 'queue'))
+    expect(handle.prompts.every((p) => p.sessionID === 's1')).toBe(true)
+    expect(handle.prompts.every((p) => p.text.startsWith('<feed '))).toBe(true)
+    stopCapturing(handle)
+  }, 30_000)
+
+  it('a refused prompt leaves the event drainable; a resolved prompt claims it', async () => {
+    const refused = makeCtx({ projectDir: tmp, rejectPromptsFor: () => true })
+    const delivery = createPushDelivery(refused.ctx)
+    deliveries.push(delivery)
+    delivery.watch()
+    await delivery.bindFromTool('s1')
+    const runner = delivery.runner()!
+
+    // Refused: each claim resolves false, so both feed events stay
+    // drainable — feeds_check would surface them.
+    await until(() => runner.pending === 2)
+    const drained = runner.drain()
+    expect(drained.map((event) => event.text).sort()).toEqual(['later', 'now'])
+    stopCapturing(refused)
+
+    const claimed = makeCtx({ projectDir: tmp })
+    const delivery2 = createPushDelivery(claimed.ctx)
+    deliveries.push(delivery2)
+    delivery2.watch()
+    await delivery2.bindFromTool('s2')
+    const runner2 = delivery2.runner()!
+
+    // Claimed: resolved prompts consume their events (nothing to drain).
+    // Both feeds must have pushed before the claim is judged, so wait for
+    // the second prompt and flush the claim bookkeeping's microtasks.
+    await until(() => claimed.prompts.length >= 2)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(runner2.pending).toBe(0)
+    expect(runner2.drain()).toEqual([])
+    stopCapturing(claimed)
+  }, 30_000)
+
+  it('a vanished target hands its pending queue events to the next bound target, via stream or tool bind', async () => {
+    for (const via of ['stream', 'tool'] as const) {
+      const handle = makeCtx({ projectDir: tmp })
+      const delivery = createPushDelivery(handle.ctx)
+      deliveries.push(delivery)
+      delivery.watch()
+      await delivery.bindFromTool('a')
+      const runner = delivery.runner()!
+
+      // The queue-mode event is claimed but unconsumed while it sits in the
+      // target's inbox waiting for its next turn.
+      await until(() => handle.prompts.length > 0)
+      handle.prompts.length = 0
+
+      // The target vanishes: pending entries are held for the next target.
+      // The handler is synchronous once the event is yielded, so one
+      // macrotask turn deterministically retires the target before the bind
+      // below reads it.
+      handle.pushServerEvent({ type: 'session.archived', data: { sessionID: 'a' } })
+      await new Promise<void>((resolve) => setImmediate(resolve))
+
+      // Bind the next target through the path under test.
+      if (via === 'stream') {
+        handle.pushServerEvent({
+          type: 'session.inbox.enqueued',
+          data: { sessionID: 'b', item: { type: 'user', payload: { text: 'hi' } } },
+        })
+      } else {
+        await delivery.bindFromTool('b')
+      }
+      // Wait on the adapter's own bookkeeping log, not a sleep.
+      try {
+        await until(() => handle.sawLog('re-delivered orphaned events'))
+      } catch (err) {
+        process.stdout.write(`DBG logs [${via}]: ${handle.logs.join(' || ')}\nDBG prompts: ${JSON.stringify(handle.prompts)}\n`)
+        throw err
+      }
+      await until(() => handle.prompts.some((p) => p.sessionID === 'b'))
+      expect(handle.prompts.at(-1)!.text).toContain('later')
+      stopCapturing(handle)
+    }
+  }, 30_000)
+
+  it('never binds a child or out-of-reach session as the delivery target', async () => {
+    const handle = makeCtx({ projectDir: tmp, candidates: { child: false, outsider: false } })
+    const delivery = createPushDelivery(handle.ctx)
+    deliveries.push(delivery)
+    delivery.watch()
+
+    // Tool path: neither a child session nor an out-of-reach session binds.
+    await delivery.bindFromTool('child')
+    await delivery.bindFromTool('outsider')
+    expect(delivery.runner()).toBeNull()
+    expect(handle.prompts).toEqual([])
+
+    // Stream path: a child session's user turn must not bind either. Events
+    // are processed in order, so a following valid bind proves the child
+    // event was already processed — and the child left no target behind.
+    handle.pushServerEvent({
+      type: 'session.inbox.enqueued',
+      data: { sessionID: 'child', item: { type: 'user', payload: { text: 'hi' } } },
+    })
+    handle.pushServerEvent({
+      type: 'session.inbox.enqueued',
+      data: { sessionID: 'real', item: { type: 'user', payload: { text: 'hi' } } },
+    })
+    await until(() => handle.sawLog('delivery target bound'))
+    expect(delivery.runner()).not.toBeNull()
+    expect(handle.prompts.every((p) => p.sessionID === 'real')).toBe(true)
+    stopCapturing(handle)
+  }, 30_000)
+})

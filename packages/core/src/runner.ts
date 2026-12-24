@@ -30,8 +30,13 @@ function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
 }
 
 export interface FeedRunnerOptions {
-  /** Session's native ID, bound into `session:id` env references. */
-  sessionId?: string
+  /**
+   * Session's native ID, bound into `session:id` env references. A getter is
+   * re-read on every spawn (the pattern `wake.ts` uses for resume), so an
+   * adapter whose delivery target can re-bind later — without restarting the
+   * runner — stays current for feed children spawned after the re-bind.
+   */
+  sessionId?: string | (() => string | undefined)
   /** Working directory for feed and filter commands. */
   cwd?: string
   /** Scrubbed host environment `env:` references resolve against. */
@@ -273,7 +278,11 @@ export class FeedRunner {
       state: instance.state,
       lastError: instance.lastError,
       pid: instance.child?.pid,
-      queued: instance.queue.size,
+      // Drainable size, not raw queue size: events an async push claim holds
+      // in flight are neither drainable nor counted by `pending`, and a
+      // feeds_check on them reports "no queued events". Status, pending, and
+      // drain eligibility must describe the same set of events.
+      queued: this.drainableSize(instance),
       restarts: instance.restarts,
     }))
     // Declared-but-unsubscribed optional feeds show as stopped so the model
@@ -453,10 +462,11 @@ export class FeedRunner {
   }
 
   private resolveEnvFor(instance: FeedInstance): Record<string, string> {
+    const sessionId = typeof this.options.sessionId === 'function' ? this.options.sessionId() : this.options.sessionId
     return {
       ...benignEnv(this.hostEnv),
       ...resolveEnv(instance.entry.name, instance.entry.env, {
-        sessionId: this.options.sessionId,
+        sessionId,
         hostEnv: this.hostEnv,
         scope: instance.scope,
       }),
