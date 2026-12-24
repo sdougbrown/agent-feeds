@@ -198,18 +198,45 @@ describe('FeedRunner', () => {
   }, 30_000)
 
   it('an async onEvent claim consumes the event once resolved (identity-based, later pushes are safe)', async () => {
+    const twoShot = path.join(tmp, 'twoshot.mjs')
+    await fsp.writeFile(
+      twoShot,
+      `process.stdout.write(JSON.stringify({ text: 'first' }) + "\\n")
+setTimeout(() => process.stdout.write(JSON.stringify({ text: 'second' }) + "\\n"), 400)`,
+    )
     let release: (claimed: boolean) => void = () => {}
     const gate = new Promise<boolean>((resolve) => {
       release = resolve
     })
-    const runner = new FeedRunner([entry({ name: 'async-claim' })], { onEvent: () => gate })
+    const runner = new FeedRunner([entry({ name: 'async-identity', command: ['node', twoShot] })], {
+      // The first event's claim stays in flight while the second queues; the
+      // second declines and must remain drainable.
+      onEvent: (event) => (event.text === 'first' ? gate : Promise.resolve(false)),
+    })
+    runners.push(runner)
+    runner.start()
+    await until(() => runner.pending >= 2, 15_000)
+    release(true)
+    await until(() => runner.pending === 1, 15_000)
+    const remaining = runner.drain()
+    expect(remaining).toHaveLength(1)
+    expect(remaining[0]!.text).toBe('second')
+  }, 30_000)
+
+  it('an async onEvent claim resolving after runner stop is a safe no-op', async () => {
+    let release: (claimed: boolean) => void = () => {}
+    const gate = new Promise<boolean>((resolve) => {
+      release = resolve
+    })
+    const runner = new FeedRunner([entry({ name: 'async-stop' })], { onEvent: () => gate })
     runners.push(runner)
     runner.start()
     await until(() => runner.pending > 0, 15_000)
-    // The event is still queued while the claim is in flight.
-    expect(runner.pending).toBe(1)
+    // Teardown clears the queue while the claim is in flight.
+    runner.stop()
     release(true)
-    await until(() => runner.pending === 0, 15_000)
+    await gate
+    expect(runner.pending).toBe(0)
     expect(runner.drain()).toEqual([])
   }, 30_000)
 
@@ -223,19 +250,24 @@ describe('FeedRunner', () => {
     runner.start()
     await until(() => runner.pending > 0, 15_000)
     release(false)
-    await new Promise((resolve) => setTimeout(resolve, 100))
+    // The runner attached its claim handler before this await, so the
+    // bookkeeping has run by the time the gate resolves here.
+    await gate
     expect(runner.pending).toBe(1)
     expect(runner.drain()[0]!.text).toBe('hello')
   }, 30_000)
 
   it('a rejected async onEvent claim leaves the event queued', async () => {
+    let claim: Promise<boolean> | undefined
     const runner = new FeedRunner([entry({ name: 'async-reject' })], {
-      onEvent: () => Promise.reject(new Error('push refused')),
+      onEvent: () => (claim = Promise.reject(new Error('push refused'))),
     })
     runners.push(runner)
     runner.start()
     await until(() => runner.pending > 0, 15_000)
-    await new Promise((resolve) => setTimeout(resolve, 100))
+    // The runner's rejection handler was attached first; awaiting the same
+    // claim here means that handler has already settled the no-op.
+    await claim!.catch(() => {})
     expect(runner.pending).toBe(1)
     expect(runner.drain()[0]!.text).toBe('hello')
   }, 30_000)

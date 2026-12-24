@@ -19,13 +19,15 @@ describe('BoundedQueue', () => {
     expect(queue.drainAll()).toEqual(['a'])
   })
 
-  it('remove works for equal-looking but distinct objects (identity, not equality)', () => {
+  it('removes the exact object passed, not a deep-equal twin (identity, not equality)', () => {
     const queue = new BoundedQueue<{ text: string }>(8)
     const first = { text: 'same' }
     const second = { text: 'same' }
     queue.push(first)
     queue.push(second)
-    expect(queue.remove(first)).toBe(true)
-    expect(queue.drainAll()).toEqual([second])
+    expect(queue.remove(second)).toBe(true)
+    const drained = queue.drainAll()
+    expect(drained).toHaveLength(1)
+    expect(drained[0]).toBe(first)
   })
 })

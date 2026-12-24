@@ -11,7 +11,8 @@
  * Push delivery (OpenCode 2.6+, driven live): a feed event arrives as a
  * `<feed>` user message — `steer` injects at the next step boundary when the
  * target session is mid-turn and wakes it when idle; `followUp` (the default)
- * queues a follow-up turn. A successful push claims delivery (the event will
+ * maps to OpenCode's inbox `delivery: "queue"`, which holds the event for a
+ * follow-up turn. A successful push claims delivery (the event will
  * not resurface in `feeds_check`); a refused push leaves it queued, so the
  * poll drain contract always holds. `feeds_status` shows feed health.
  *
@@ -28,6 +29,7 @@ import {
   renderStatus,
 } from '@dougbots/agent-feeds-core'
 import type { FeedEntry, FeedEvent } from '@dougbots/agent-feeds-core'
+import { resolve as resolvePath, sep as pathSep } from 'node:path'
 
 let runner: FeedRunner | null = null
 
@@ -144,16 +146,29 @@ function createPushDelivery(ctx: any) {
   let active: FeedRunner | null = null
   let starting: Promise<void> | null = null
   let targetSessionID: string | undefined
+  let disposed = false
   const candidateCache = new Map<string, boolean>()
   const controller = new AbortController()
 
-  const pluginDir: string = ctx.location?.directory ?? process.cwd()
-  const projectDir: string = ctx.location?.project?.directory ?? pluginDir
+  // A server plugin has no UI channel; the server log is the one output that
+  // outlives a session. Everything that would otherwise fail silently —
+  // push refusals, manifest load errors, target binds — surfaces there.
+  const log = (level: 'debug' | 'info' | 'warn' | 'error', message: string, meta?: Record<string, unknown>) => {
+    console.error(`[agent-feeds] ${level}: ${message}${meta ? ` ${JSON.stringify(meta)}` : ''}`)
+  }
+
+  // Resolve before comparing so `..` segments or unnormalized event-supplied
+  // directories cannot pass a raw prefix check against the project boundary.
+  const pluginDir: string = resolvePath(ctx.location?.directory ?? process.cwd())
+  const projectDir: string = resolvePath(ctx.location?.project?.directory ?? pluginDir)
 
   /** A session directory is in this plugin's reach when it is the plugin's own
    * directory or lives inside the plugin's project. */
-  const inReach = (dir: string | undefined): boolean =>
-    dir === pluginDir || (dir !== undefined && dir.startsWith(`${projectDir}/`))
+  const inReach = (dir: string | undefined): boolean => {
+    if (dir === undefined) return false
+    const resolved = resolvePath(dir)
+    return resolved === pluginDir || resolved.startsWith(`${projectDir}${pathSep}`)
+  }
 
   async function isCandidate(sessionID: string, eventDir: string | undefined): Promise<boolean> {
     const cached = candidateCache.get(sessionID)
@@ -168,25 +183,35 @@ function createPushDelivery(ctx: any) {
       const ours = info != null && info.parentID == null && inReach(info.location?.directory)
       candidateCache.set(sessionID, ours)
       return ours
-    } catch {
+    } catch (error) {
       // Session vanished mid-lookup; do not cache — a later event retries.
+      log('warn', 'session lookup failed during target check', { sessionID, error: String(error) })
       return false
     }
   }
 
   async function ensureRunner(sessionID: string): Promise<void> {
+    if (disposed) return undefined
     if (active || starting) return starting ?? undefined
     starting = (async () => {
       const { paths, projectPath } = discoverManifestPaths(process.env, projectDir)
       const entries: FeedEntry[] = await loadManifests(paths, {
         projectPaths: projectPath ? [projectPath] : [],
       })
+      if (disposed) return // teardown raced this start; do not resurrect.
+      // Bind session:id from the validated delivery target only. A session
+      // that merely called a feeds tool never rebinds it, and before the
+      // first bind the reference stays empty rather than naming a bystander.
       active = new FeedRunner(entries, {
-        sessionId: sessionID,
+        sessionId: targetSessionID,
         cwd: projectDir,
         onEvent: (event: FeedEvent) => pushEvent(event),
+        logger: (level, message, meta) => {
+          if (level !== 'debug') log(level, message, meta)
+        },
       })
       active.start()
+      log('info', 'runner started', { feeds: entries.length, cwd: projectDir })
     })()
     try {
       await starting
@@ -209,9 +234,10 @@ function createPushDelivery(ctx: any) {
         delivery: event.delivery === 'steer' ? 'steer' : 'queue',
       })
       return true
-    } catch {
+    } catch (error) {
       // Refused (session gone, admission failed): the event stays queued and
       // remains drainable through feeds_check.
+      log('warn', 'push refused; event stays queued', { sessionID, feed: event.feed, error: String(error) })
       return false
     }
   }
@@ -228,26 +254,40 @@ function createPushDelivery(ctx: any) {
             types: ['session.inbox.enqueued', 'session.archived', 'session.deleted'],
             signal: controller.signal,
           })) {
-            const event = raw as {
-              type: string
-              data?: any
-              properties?: any
-              location?: { directory?: string }
-            }
-            const data = event.data ?? event.properties ?? {}
-            const sessionID: unknown = data.sessionID
-            if (typeof sessionID !== 'string') continue
-            if (event.type === 'session.inbox.enqueued') {
-              if (data.item?.type !== 'user') continue
-              // Our own pushed prompts re-enqueue as user items; re-targeting
-              // the same session is a no-op, so no filtering is needed here.
-              if (await isCandidate(sessionID, event.location?.directory)) {
-                targetSessionID = sessionID
-                await ensureRunner(sessionID)
+            try {
+              const event = raw as {
+                type: string
+                data?: any
+                properties?: any
+                location?: { directory?: string }
               }
-            } else if (sessionID === targetSessionID) {
-              // Target archived or deleted: stop pushing, keep the queue.
-              targetSessionID = undefined
+              const data = event.data ?? event.properties ?? {}
+              const sessionID: unknown = data.sessionID
+              if (typeof sessionID !== 'string') continue
+              if (event.type === 'session.inbox.enqueued') {
+                if (data.item?.type !== 'user') continue
+                // This plugin's own pushes re-enqueue as user items. They must
+                // not re-target: the target may have moved to a newer user
+                // prompt while a push was in flight, and letting the old
+                // session's echo win would pin delivery to a session the user
+                // left. Every push renderer emits a leading `<feed ` element.
+                const text: unknown = data.item?.payload?.text
+                if (typeof text === 'string' && text.startsWith('<feed ')) continue
+                if (await isCandidate(sessionID, event.location?.directory)) {
+                  if (targetSessionID !== sessionID) {
+                    targetSessionID = sessionID
+                    log('info', 'delivery target bound', { sessionID })
+                  }
+                  await ensureRunner(sessionID)
+                }
+              } else if (sessionID === targetSessionID) {
+                // Target archived or deleted: stop pushing, keep the queue.
+                targetSessionID = undefined
+              }
+            } catch (error) {
+              // A failed lookup or runner start must not end target tracking;
+              // the next event retries. Only abort ends the loop, below.
+              log('warn', 'event handling failed; target tracking continues', { error: String(error) })
             }
           }
         } catch {
@@ -256,19 +296,23 @@ function createPushDelivery(ctx: any) {
       })()
     },
 
-    /** Bind to a session that called a feeds tool (covers the first-contact
-     * case where the inbox event has not been observed yet). Child sessions
-     * never become the target — a finished subagent should not collect wakes. */
+    /** Bind to a session that called a feeds tool. The candidate gate keeps
+     * child sessions from becoming the target (a finished subagent should not
+     * collect wakes), but the runner serves the whole location, so it starts
+     * even when the caller is not — or not yet — the target. */
     async bindFromTool(sessionID: string | undefined): Promise<void> {
       if (typeof sessionID !== 'string') return
       if (targetSessionID === undefined) {
-        if (!(await isCandidate(sessionID, undefined))) return
-        targetSessionID = sessionID
+        if (await isCandidate(sessionID, undefined)) {
+          targetSessionID = sessionID
+          log('info', 'delivery target bound', { sessionID, via: 'tool' })
+        }
       }
       await ensureRunner(sessionID)
     },
 
     async stop() {
+      disposed = true
       controller.abort()
       active?.stop()
       active = null
@@ -286,7 +330,6 @@ export default {
    */
   async setup(ctx: any) {
     const delivery = createPushDelivery(ctx)
-    delivery.watch()
     const definitions = toolDefinitions(delivery.runner)
     const schemas = inputSchemas
     await ctx.tool.transform((editor: any) => {
@@ -302,6 +345,10 @@ export default {
         })
       }
     })
+    // Watch only after registration succeeds: a rejected transform throws
+    // setup and OpenCode never receives the teardown closure below, so a
+    // watcher started earlier would leak with no stop path.
+    delivery.watch()
     return async () => {
       await delivery.stop()
     }
