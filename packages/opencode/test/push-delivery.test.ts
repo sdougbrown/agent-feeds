@@ -60,6 +60,9 @@ interface PromptCall {
 function makeCtx(options: {
   projectDir: string
   candidates?: Record<string, boolean>
+  /** Per-session location override for session.get — lets tests place a
+   * top-level session outside the project to exercise the inReach branch. */
+  locations?: Record<string, string>
   rejectPromptsFor?: (sessionID: string) => boolean
 }) {
   const prompts: PromptCall[] = []
@@ -83,9 +86,10 @@ function makeCtx(options: {
     session: {
       async get({ sessionID }: { sessionID: string }) {
         const candidate = options.candidates?.[sessionID] ?? true
+        const directory = options.locations?.[sessionID] ?? options.projectDir
         return candidate
-          ? { parentID: null, location: { directory: options.projectDir } }
-          : { parentID: 'parent-1', location: { directory: options.projectDir } }
+          ? { parentID: null, location: { directory } }
+          : { parentID: 'parent-1', location: { directory } }
       },
       async prompt(args: PromptCall) {
         prompts.push(args)
@@ -229,7 +233,8 @@ describe('createPushDelivery', () => {
   }, 30_000)
 
   it('bounds the candidate cache and retires superseded target ledger entries', async () => {
-    const handle = makeCtx({ projectDir: tmp })
+    const candidates: Record<string, boolean> = {}
+    const handle = makeCtx({ projectDir: tmp, candidates })
     const delivery = createPushDelivery(handle.ctx)
     deliveries.push(delivery)
     delivery.watch()
@@ -256,13 +261,36 @@ describe('createPushDelivery', () => {
       })
     }
     await until(() => handle.sawLog('candidate cache reset'), 30_000)
-    // Vanished sessions drop their cached verdict instead of pinning it.
+
+    // A vanished session's cached verdict must be dropped: after sess-599
+    // archives, it stops being a candidate, so a later user event for it
+    // must not re-bind it. With the cache drop removed, the stale true
+    // verdict would bind the vanished session and this would fail.
     handle.pushServerEvent({ type: 'session.archived', data: { sessionID: 'sess-599' } })
-    await until(() => handle.sawLog('delivery target bound') && handle.logs.length > 0)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    candidates['sess-599'] = false
+    handle.logs.length = 0
+    handle.pushServerEvent({
+      type: 'session.inbox.enqueued',
+      data: { sessionID: 'sess-599', item: { type: 'user', payload: { text: 'still there?' } } },
+    })
+    handle.pushServerEvent({
+      type: 'session.inbox.enqueued',
+      data: { sessionID: 'final', item: { type: 'user', payload: { text: 'sentinel' } } },
+    })
+    await until(() => handle.sawLog('"sessionID":"final"'), 15_000)
+    expect(handle.sawLog('delivery target bound')).toBe(true)
+    expect(handle.logs.filter((line) => line.includes('delivery target bound') && line.includes('sess-599'))).toHaveLength(0)
   }, 60_000)
 
   it('never binds a child or out-of-reach session as the delivery target', async () => {
-    const handle = makeCtx({ projectDir: tmp, candidates: { child: false, outsider: false } })
+    const handle = makeCtx({
+      projectDir: tmp,
+      candidates: { child: false },
+      // A top-level session whose directory is outside the project — this
+      // exercises the inReach(location) branch, not just the parentID check.
+      locations: { outsider: `${tmp}-other` },
+    })
     const delivery = createPushDelivery(handle.ctx)
     deliveries.push(delivery)
     delivery.watch()
