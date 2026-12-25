@@ -393,6 +393,9 @@ process.exit(0);
 
     const exited = await waitFor(() => readPollerPid(convId) === 0 && !processAlive(pollerPid), 10_000)
     expect(exited).toBe(true)
+    await expect(
+      readFile(path.join(cache, 'agent-feeds', 'pollers', `${convId}.lock`)),
+    ).rejects.toThrow()
     pollerPid = 0
   } finally {
     if (pollerPid > 0) {
