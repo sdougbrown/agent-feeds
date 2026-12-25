@@ -7,7 +7,7 @@
         "@dougbots/agent-feeds-mcp"
       ],
       "env": {
-        "AGENT_FEEDS_HARNESS": "codex"
+        "AGENT_FEEDS_HARNESS": "antigravity"
       }
     }
   }

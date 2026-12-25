@@ -6,7 +6,7 @@ How agent-feeds reaches the model in each harness, and what each adapter still o
 |---|---|---|---|---|
 | Claude Code | `marketplace/plugins/agent-feeds` (`.claude-plugin/` + `hooks/hooks.json`) | `@dougbots/agent-feeds-mcp` process | MCP tools, prompt context and opt-in live push | **Driven live** on Claude Code 2.1.341: idle and mid-turn events reached the same session |
 | Codex | `marketplace/plugins/agent-feeds` | `@dougbots/agent-feeds-mcp` process | MCP tools and opt-in live push | **Driven live** on Codex 0.177.4, idle and busy |
-| Antigravity | `marketplace/plugins/agent-feeds` (`.antigravity-plugin/` + sidecar) | `@dougbots/agent-feeds-mcp` process | MCP tools + sidecar push | **Driven live** (agy 1.5.28, gemini-4-hydrogen): plugin validates/installs, registration hook fires, and the sidecar's full chain (registry → liveness → drain → `send-message`) proven with the real env; context injection awaits a harness-launched sidecar (see known limits) |
+| Antigravity | `marketplace/plugins/agent-feeds` (`.antigravity-plugin/` + hooks + sidecar) | `@dougbots/agent-feeds-mcp` process | MCP tools, hook drain (`PreInvocation` / `Stop`), App sidecar push, and CLI `watch.mjs` | **Driven live** (agy 1.5.28, gemini-4-hydrogen): plugin validates/installs, registration hook fires, and the sidecar's full chain (registry → liveness → drain → `send-message`) proven with the real env; CLI hook drain and `watch.mjs` added |
 | pi | `packages/pi` | In-process (extension) | Push via `sendUserMessage` + poll tool | **Driven live** (pi -p -e, glm-flash): 16 events drained verbatim; push delivery still unverified |
 | OpenCode | `packages/opencode` | In-process (plugin) | Push (steer/queue via session inbox) + poll | **Driven live** (opencode 2.6.6, glm-5.3): steer injects mid-turn, followUp queues follow-up turns, idle sessions wake, pushed events claim delivery |
 | dsh | — | — | — | Not built. A `SubagentProvider`-style bundle is the likely shape once the other adapters settle |
@@ -48,18 +48,20 @@ Messages larger than 64 KiB or containing a NUL cannot travel reliably as one co
 
 ## Antigravity
 
-Same MCP server. Push delivery has two layers:
+Same MCP server. Delivery has three layers coordinated by a per-conversation PID lock (`$XDG_CACHE_HOME/agent-feeds/pollers/<conversationId>.lock`):
 
-- **Registration (`hooks.json` → `hooks/antigravity/session-start.mjs`):** SessionStart/PreInvocation hooks capture Antigravity's `conversationId` (stdin) and maintain a per-conversation registry under the state dir — agentapi has no list-conversations command, so this registry is how the sidecar knows where to push.
-- **Push (`sidecars/feed-poller/`):** an Antigravity-managed sidecar scans the registry, confirms the conversation is live (`agy agentapi get-conversation-metadata`), drains the control server, and pushes rendered events via `agy agentapi send-message`. With no live conversation, events stay queued for `feeds_check`. Enable it under `"sidecars"` in `~/.gemini/config/config.json`.
+- **Turn-boundary hook drain (`hooks.json` → `hooks/antigravity/session-start.mjs` & `stop.mjs`):** `SessionStart` and `PreInvocation` register Antigravity's `conversationId`, heartbeat the MCP control server with ancestry proof so it binds to the conversation, and — when no App sidecar or CLI watcher holds the conversation's poller lock — drain queued events into `injectSteps`. `Stop` drains late arrivals on normal turn completion (`NO_TOOL_CALL`) and returns `{"decision": "continue", "reason": ...}` so CLI sessions receive events on turns without a sidecar.
+- **App sidecar push (`sidecars/feed-poller/`):** an Antigravity-managed sidecar scans the registry, confirms each conversation is live (`agy agentapi get-conversation-metadata`), acquires its poller lock, drains the control server, and pushes rendered events via `agy agentapi send-message`. Failed pushes spool events back for `feeds_check`. Enable it under `"sidecars"` in `~/.gemini/config/config.json`.
+- **CLI idle watcher (`hooks/antigravity/watch.mjs`):** `agy` CLI does not launch plugin sidecars, so `SessionStart` includes the command to run `node <plugin>/hooks/antigravity/watch.mjs --detach` once via `run_command` (outside the sandbox, where `ANTIGRAVITY_LS_ADDRESS` and `ANTIGRAVITY_CSRF_TOKEN` are set). It runs `sidecar.mjs --exit-when-gone --seed <conversationId>` under the same poller lock, waking the CLI session while idle and exiting automatically once the conversation ends.
 
-Verified live (agy 1.5.28, `gemini-4-hydrogen`): `agy plugin validate` passes (`hooks 1 · mcpServers 1 · sidecars 1`), the registration hook fires per invocation, the MCP server boots, and the sidecar's full chain is proven against a real session — registry scan, liveness RPC, drain (8 events), and an accepted `send-message`. An offline test (`test/sidecar.test.mjs`) drives the loop end to end with a fake `agy` and control server.
+Verified live (agy 1.5.28, `gemini-4-hydrogen`): `agy plugin validate` passes (`hooks 1 · mcpServers 1 · sidecars 1`), the registration hook fires per invocation, the MCP server boots, and the sidecar's full chain is proven against a real session — registry scan, liveness RPC, drain (8 events), and an accepted `send-message`. Offline tests (`packages/mcp/test/antigravity.test.js`, `marketplace/plugins/agent-feeds/test/sidecar.test.mjs`) drive hook draining, poller lock coordination, `watch.mjs --detach`, and `--exit-when-gone` end to end with a fake `agy` and real/fake control servers.
 
 Known limits (avenor's peer layer hits the same boundary):
 
-- **The CLI never launches sidecars** — `agy -p` sessions do not start `sidecars/feed-poller/` even when enabled; only the desktop app / full Language Server session does. The CSRF token and sidecar identity are minted per-session by the harness and passed only to processes it launches.
-- **Wake-style delivery is gated** — `send-message --as-user` is refused outside a genuine sidecar process ("can only be used by a sidecar"); the plain `send-message` lands in the desktop app's reactive inbox, which is what wakes or queues into an active turn.
-- **Stale state file:** the control server shuts down with the session, leaving `agent-feeds.json` pointing at a dead port; the sidecar treats drain failures as "nothing queued" and keeps polling.
+- **The CLI never launches sidecars** — `agy` CLI sessions do not start `sidecars/feed-poller/` even when enabled; only the desktop app does. Without launching `watch.mjs --detach`, CLI sessions still receive queued events on turns via `PreInvocation`/`Stop` hooks and `feeds_check`.
+- **Wake-style delivery is gated** — `send-message --as-user` is refused outside a genuine sidecar process ("can only be used by a sidecar"); plain `send-message` lands in the conversation's reactive inbox, which wakes an idle session or queues into an active turn.
+- **Stale state file:** the control server shuts down with the session, leaving `agent-feeds.json` pointing at a dead port; the sidecar and hooks treat drain failures as "nothing queued".
+- **Do not pair with `wake.antigravity`:** leave `wake.antigravity` unset in `~/.config/agent-feeds/config.json` when using the Antigravity sidecar or `watch.mjs`, so the MCP wake loop does not race on idle events or unbind `agent-feeds-<conversationId>.json`.
 
 ## pi
 

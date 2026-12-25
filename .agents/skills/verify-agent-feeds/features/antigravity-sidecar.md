@@ -2,12 +2,21 @@
 
 ## Sub-features
 
-- Registration hook (`hooks.json` → `hooks/antigravity/session-start.mjs`):
-  SessionStart/PreInvocation capture `conversationId` into a registry under
-  the state dir (agentapi has no list command — the registry is the discovery)
+- Registration & turn-boundary drain hooks (`hooks.json` →
+  `hooks/antigravity/session-start.mjs`, `hooks/antigravity/stop.mjs`):
+  `SessionStart`/`PreInvocation` capture `conversationId` into the registry,
+  heartbeat the control server with ancestry proof, and drain queued events
+  into `injectSteps` when no poller lock is active. `Stop` drains late
+  arrivals on `NO_TOOL_CALL` and continues the turn.
 - Sidecar (`sidecars/feed-poller/`): scans the registry, liveness-checks via
-  `agy agentapi get-conversation-metadata`, drains the control server, pushes
-  rendered `<feed>` elements via `agy agentapi send-message`
+  `agy agentapi get-conversation-metadata`, acquires a per-conversation PID
+  lock (`pollers/<id>.lock`), drains the control server, pushes rendered
+  `<feed>` elements via `agy agentapi send-message`, and spools events back
+  if a push fails.
+- CLI detached watcher (`hooks/antigravity/watch.mjs`): launches `sidecar.mjs
+  --exit-when-gone --seed <conversationId>` inside a CLI `run_command` shell
+  (outside the sandbox) under the same poller lock so idle CLI sessions wake
+  and the poller exits when the conversation ends.
 - No live conversation → events stay queued for `feeds_check` (poll floor)
 
 ## Proof state
