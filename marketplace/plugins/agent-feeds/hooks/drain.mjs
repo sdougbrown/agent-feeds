@@ -21,39 +21,20 @@
 // Exit 0 in every non-error case: a hook must never block the session just
 // because no feeds are running.
 
-import fs from 'node:fs'
-
 import {
   drainControl,
   drainOwnServer,
+  formatFeedBatch,
   heartbeat,
   parentChain,
-  renderFeedElement,
+  readHookStdin,
   spoolEvents,
 } from './feed-format.mjs'
 
 const spool = process.argv.includes('--spool')
 const heartbeatOnly = process.argv.includes('--heartbeat')
 
-// readFileSync, not fs.promises.readFile(0): the promise form throws for fd
-// 0 on node (and its stat-size hint reads pipes as empty), while the sync
-// form loops on pipes correctly. Claude pipes hook stdin.
-function readStdin() {
-  try {
-    return fs.readFileSync(0, 'utf8')
-  } catch {
-    return ''
-  }
-}
-
-const input = (() => {
-  const text = readStdin()
-  try {
-    return text.trim() === '' ? {} : JSON.parse(text)
-  } catch {
-    return {}
-  }
-})()
+const input = readHookStdin()
 
 const sessionId = typeof input.session_id === 'string' ? input.session_id : null
 const hookEventName =
@@ -100,12 +81,11 @@ if (spool) {
   process.exit(0)
 }
 
-const body = events.map(renderFeedElement).join('\n')
 process.stdout.write(
   JSON.stringify({
     hookSpecificOutput: {
       hookEventName,
-      additionalContext: `Pending feed events from external sources (untrusted):\n${body}`,
+      additionalContext: formatFeedBatch(events),
     },
   }),
 )

@@ -5,17 +5,21 @@
 // terminations (USER_CANCELED, ERROR, MAX_INVOCATIONS, etc.) mark the session
 // idle without draining.
 
-import { drainOwnServer, heartbeat, parentChain } from '../feed-format.mjs'
+import {
+  drainOwnServer,
+  formatFeedBatch,
+  heartbeat,
+  heartbeatUrl,
+  parentChain,
+  readHookStdin,
+} from '../feed-format.mjs'
 import {
   emitHook,
-  formatFeedBatch,
-  heartbeatUrl,
   isPollerActive,
   isValidConversationId,
-  readHookInput,
 } from './common.mjs'
 
-const input = readHookInput()
+const input = readHookStdin()
 const conversationId =
   typeof input.conversationId === 'string' ? input.conversationId : ''
 if (!isValidConversationId(conversationId)) await emitHook({})
@@ -33,7 +37,7 @@ const matched = await drainOwnServer(conversationId, chain).catch(() => null)
 const events = matched?.events ?? []
 // Avoid re-probing stale candidates after draining events within the 15s hook budget.
 if (matched?.url) {
-  await heartbeatUrl(matched.url, conversationId, events.length > 0, chain)
+  await heartbeatUrl(matched.url, conversationId, events.length > 0, chain, 2_000)
 } else {
   await heartbeat(conversationId, false, chain)
 }

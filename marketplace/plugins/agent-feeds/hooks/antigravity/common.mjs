@@ -9,7 +9,6 @@ import { execFile } from 'node:child_process'
 import {
   drainControl,
   readControlStateFile,
-  renderFeedElement,
   sessionStateFile,
   stateDir,
   stateFile,
@@ -45,34 +44,12 @@ export function pollerLockPath(conversationId) {
   return path.join(pollersDir(), `${conversationId}.lock`)
 }
 
-// readFileSync, not fs.promises.readFile(0): the promise form throws for fd
-// 0 on Node 24 and stat-size-hints pipes as empty.
-export function readHookInput() {
-  let text = ''
-  try {
-    text = fs.readFileSync(0, 'utf8')
-  } catch {
-    return {}
-  }
-  try {
-    const parsed = text.trim() === '' ? {} : JSON.parse(text)
-    return parsed !== null && typeof parsed === 'object' ? parsed : {}
-  } catch {
-    return {}
-  }
-}
-
 // Flush stdout before exiting so large payloads on a pipe are not truncated.
 export async function emitHook(payload) {
   await new Promise((resolve) => {
     process.stdout.write(JSON.stringify(payload), () => resolve())
   })
   process.exit(0)
-}
-
-export function formatFeedBatch(events) {
-  const body = events.map(renderFeedElement).join('\n')
-  return `Pending feed events from external sources (untrusted):\n${body}`
 }
 
 /**
@@ -97,23 +74,6 @@ export async function drainBoundServer(conversationId, timeoutMs = 5_000) {
   }).catch(() => null)
   if (events === null) return null
   return { events, url: target.url, pid: target.pid, startedAt: target.startedAt }
-}
-
-/** Send a targeted heartbeat to a known control server URL within a short budget. */
-export async function heartbeatUrl(url, sessionId, busy, ppidChain, timeoutMs = 2_000) {
-  try {
-    const response = await fetch(new URL('/heartbeat', url), {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ sessionId: sessionId ?? null, busy, ppidChain }),
-      signal: AbortSignal.timeout(timeoutMs),
-    })
-    if (!response.ok) return false
-    const body = await response.json()
-    return body.ok === true
-  } catch {
-    return false
-  }
 }
 
 export async function upsertConversation(conversationId) {

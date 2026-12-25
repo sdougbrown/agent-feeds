@@ -7,19 +7,23 @@
 
 import { fileURLToPath } from 'node:url'
 
-import { drainOwnServer, heartbeat, parentChain } from '../feed-format.mjs'
+import {
+  drainOwnServer,
+  formatFeedBatch,
+  heartbeat,
+  parentChain,
+  readHookStdin,
+} from '../feed-format.mjs'
 import {
   emitHook,
-  formatFeedBatch,
   isPollerActive,
   isValidConversationId,
-  readHookInput,
   upsertConversation,
 } from './common.mjs'
 
 const WATCH_SCRIPT = fileURLToPath(new URL('./watch.mjs', import.meta.url))
 
-const input = readHookInput()
+const input = readHookStdin()
 const conversationId =
   typeof input.conversationId === 'string' ? input.conversationId : ''
 if (!isValidConversationId(conversationId)) await emitHook({})

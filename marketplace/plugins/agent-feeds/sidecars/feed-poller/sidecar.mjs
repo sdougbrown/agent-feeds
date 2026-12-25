@@ -12,14 +12,13 @@
 // locked conversations. If a push fails after draining, events are spooled
 // back for `feeds_check`.
 
-import { spoolEvents } from '../../hooks/feed-format.mjs'
+import { formatFeedBatch, spoolEvents } from '../../hooks/feed-format.mjs'
 import {
   acquirePollerLock,
   checkConversationAlive,
   conversationGone,
   deliverMessage,
   drainBoundServer,
-  formatFeedBatch,
   isPollerActive,
   isValidConversationId,
   readPollerPid,
