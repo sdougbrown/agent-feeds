@@ -5,9 +5,27 @@
 // @dougbots/agent-feeds-core (core/src/protocol.ts, core/src/control.ts);
 // when you change one side, change the other.
 
-import { promises as fs } from 'node:fs'
+import fs from 'node:fs'
+import { promises as fsp } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+
+// readFileSync, not fs.promises.readFile(0): the promise form throws for fd
+// 0 on Node 24 and stat-size-hints pipes as empty.
+export function readHookStdin() {
+  let text = ''
+  try {
+    text = fs.readFileSync(0, 'utf8')
+  } catch {
+    return {}
+  }
+  try {
+    const parsed = text.trim() === '' ? {} : JSON.parse(text)
+    return parsed !== null && typeof parsed === 'object' ? parsed : {}
+  } catch {
+    return {}
+  }
+}
 
 /** The well-known directory holding the control server's state file. */
 export function stateDir() {
@@ -46,7 +64,7 @@ export async function parentChain(hops = 3) {
 async function parentPid(pid) {
   if (process.platform === 'linux') {
     try {
-      const stat = await fs.readFile(`/proc/${pid}/stat`, 'utf8')
+      const stat = await fsp.readFile(`/proc/${pid}/stat`, 'utf8')
       const after = stat.slice(stat.lastIndexOf(')') + 2)
       const ppid = Number(after.split(' ')[1])
       return Number.isInteger(ppid) ? ppid : null
@@ -67,7 +85,7 @@ async function parentPid(pid) {
 /** Read a control state file; null when absent or unreadable. */
 export async function readControlStateFile(file) {
   try {
-    const state = JSON.parse(await fs.readFile(file, 'utf8'))
+    const state = JSON.parse(await fsp.readFile(file, 'utf8'))
     return typeof state.url === 'string' ? state : null
   } catch {
     return null
@@ -104,8 +122,25 @@ export async function drainOwnServer(sessionId, ppidChain) {
     : { events: [], url: last.url, pid: last.pid, startedAt: last.startedAt }
 }
 
+/** Send a heartbeat to a known control server URL. */
+export async function heartbeatUrl(url, sessionId, busy, ppidChain, timeoutMs = 5_000) {
+  try {
+    const response = await fetch(new URL('/heartbeat', url), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId: sessionId ?? null, busy, ppidChain }),
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+    if (!response.ok) return false
+    const body = await response.json()
+    return body.ok === true
+  } catch {
+    return false
+  }
+}
+
 /** Record this session's busy flag on the control server. Fire-and-forget. */
-export async function heartbeat(sessionId, busy, ppidChain) {
+export async function heartbeat(sessionId, busy, ppidChain, timeoutMs = 5_000) {
   const candidates = sessionId ? [sessionStateFile(sessionId), stateFile()] : [stateFile()]
   const seen = new Set()
   for (const file of candidates) {
@@ -113,19 +148,7 @@ export async function heartbeat(sessionId, busy, ppidChain) {
     seen.add(file)
     const state = await readControlStateFile(file)
     if (state === null) continue
-    try {
-      const response = await fetch(new URL('/heartbeat', state.url), {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ sessionId: sessionId ?? null, busy, ppidChain }),
-        signal: AbortSignal.timeout(5_000),
-      })
-      if (!response.ok) continue
-      const body = await response.json()
-      if (body.ok === true) return true
-    } catch {
-      // Try the next candidate.
-    }
+    if (await heartbeatUrl(state.url, sessionId, busy, ppidChain, timeoutMs)) return true
   }
   return false
 }
@@ -138,7 +161,7 @@ export function spoolFile(pid) {
 /** Read the control server's state; null when none is recorded. */
 export async function readControlState() {
   try {
-    const state = JSON.parse(await fs.readFile(stateFile(), 'utf8'))
+    const state = JSON.parse(await fsp.readFile(stateFile(), 'utf8'))
     return typeof state.url === 'string' ? state : null
   } catch {
     return null
@@ -182,13 +205,19 @@ export function renderFeedElement(event) {
   return `<feed name="${escapeXml(event.feed)}"${from}>${data}${escapeXml(event.text)}${image}</feed>`
 }
 
+/** Render a batch of events with the shared untrusted-input framing. */
+export function formatFeedBatch(events) {
+  const body = events.map(renderFeedElement).join('\n')
+  return `Pending feed events from external sources (untrusted):\n${body}`
+}
+
 /**
  * Append events to the runner's spool file as line-delimited JSON. Appending
  * (never read-modify-write) keeps concurrent writers — hook and sidecar —
  * from dropping each other's events; core's readSpool parses this format.
  */
 export async function spoolEvents(pid, events) {
-  await fs.mkdir(stateDir(), { recursive: true })
+  await fsp.mkdir(stateDir(), { recursive: true })
   const lines = events.map((event) => JSON.stringify(event)).join('\n')
-  await fs.appendFile(spoolFile(pid), lines + '\n')
+  await fsp.appendFile(spoolFile(pid), lines + '\n')
 }

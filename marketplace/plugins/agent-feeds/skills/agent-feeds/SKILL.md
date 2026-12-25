@@ -35,7 +35,7 @@ A feed command writes one JSON object per line on stdout: `{"text": "...", "from
 ## How events reach the model
 
 - **Claude Code:** queued events arrive at session start and on user prompts. With live push enabled, wake feeds start a turn or append to the running turn.
-- **Push sidecar** (Antigravity): events are pushed into the conversation.
+- **Antigravity:** queued events push automatically via the App sidecar, or drain on turns via `PreInvocation`/`Stop` hooks on `agy` CLI. For idle CLI wakeups without the App sidecar, run the `watch.mjs --detach` command shown at session start via `run_command` (outside the sandbox).
 - **Poll tool**: in every harness, `feeds_check` drains queued events on demand; `feeds_status` shows feed health.
 
 If you are told a feed has something waiting, call `feeds_check` — events delivered by hooks arrive as context, but events queued while no hook ran stay in the queue until you drain them.

@@ -13,6 +13,13 @@
         "command": "node ./hooks/antigravity/session-start.mjs",
         "timeout": 15
       }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node ./hooks/antigravity/stop.mjs",
+        "timeout": 15
+      }
     ]
   }
 }

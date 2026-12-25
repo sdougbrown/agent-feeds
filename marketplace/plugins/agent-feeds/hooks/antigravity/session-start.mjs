@@ -1,52 +1,71 @@
-// Agent Feeds Antigravity registration hook (SessionStart / PreInvocation).
+// Agent Feeds Antigravity SessionStart / PreInvocation hook.
 //
-// Antigravity delivers `conversationId` on stdin; there is no agentapi command
-// to list conversations, so the sidecar needs this registry to know where to
-// push. Writes/updates one JSON record per conversation under the state dir's
-// conversations/ folder and exits 0 on every path — a failing hook must
-// never block a session.
+// Registers the conversation for sidecar discovery and heartbeats the MCP
+// control server so it binds to this conversation with ancestry proof.
+// When no App sidecar or CLI watcher holds the conversation's poller lock,
+// drains queued events into injectSteps for turn-boundary delivery.
 
-import { promises as fs, readFileSync } from 'node:fs'
-import path from 'node:path'
-import { stateDir } from '../feed-format.mjs'
+import { fileURLToPath } from 'node:url'
 
-function readStdin() {
-  try {
-    return readFileSync(0, 'utf8')
-  } catch {
-    return ''
-  }
-}
+import {
+  drainOwnServer,
+  formatFeedBatch,
+  heartbeat,
+  parentChain,
+  readHookStdin,
+} from '../feed-format.mjs'
+import {
+  emitHook,
+  isPollerActive,
+  isValidConversationId,
+  upsertConversation,
+} from './common.mjs'
 
-const input = (() => {
-  const text = readStdin()
-  try {
-    return text.trim() === '' ? {} : JSON.parse(text)
-  } catch {
-    return {}
-  }
-})()
+const WATCH_SCRIPT = fileURLToPath(new URL('./watch.mjs', import.meta.url))
 
+const input = readHookStdin()
 const conversationId =
   typeof input.conversationId === 'string' ? input.conversationId : ''
-if (conversationId === '') process.exit(0)
+if (!isValidConversationId(conversationId)) await emitHook({})
 
-const now = new Date().toISOString()
-const file = path.join(stateDir(), 'conversations', `${conversationId}.json`)
+const eventName =
+  typeof input.hookEventName === 'string' && input.hookEventName !== ''
+    ? input.hookEventName
+    : 'SessionStart'
+const isSessionStart = eventName === 'SessionStart'
+const isPreInvocation = eventName === 'PreInvocation'
 
 try {
-  let record = { conversationId, registeredAt: now, lastSeenAt: now }
-  try {
-    const existing = JSON.parse(await fs.readFile(file, 'utf8'))
-    if (typeof existing.registeredAt === 'string') {
-      record.registeredAt = existing.registeredAt
-    }
-  } catch {
-    // First registration for this conversation.
-  }
-  await fs.mkdir(path.dirname(file), { recursive: true })
-  await fs.writeFile(file, JSON.stringify(record), { mode: 0o600 })
+  await upsertConversation(conversationId)
 } catch {
   // Never block the session on registry trouble.
 }
-process.exit(0)
+
+const chain = await parentChain()
+await heartbeat(conversationId, isPreInvocation, chain)
+
+const pollerActive = isPollerActive(conversationId)
+const messages = []
+
+if (isSessionStart && !pollerActive) {
+  messages.push(
+    `Agent feeds active: queued feed events drain automatically on turns. ` +
+      `If no Antigravity App sidecar is running, run \`node ${WATCH_SCRIPT} --detach --conversation ${conversationId}\` ` +
+      `once via run_command (outside the sandbox) for live async wakeups while idle.`,
+  )
+}
+
+if (!pollerActive) {
+  const matched = await drainOwnServer(conversationId, chain).catch(() => null)
+  if (matched !== null && matched.events.length > 0) {
+    messages.push(formatFeedBatch(matched.events))
+  }
+}
+
+if (messages.length === 0) await emitHook({})
+
+await emitHook({
+  injectSteps: messages.map((text) => ({
+    systemMessage: { systemMessage: text },
+  })),
+})
